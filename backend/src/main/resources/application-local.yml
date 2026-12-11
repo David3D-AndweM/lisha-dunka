@@ -1,0 +1,15 @@
+# Local development profile. Never use in shared environments.
+spring:
+  datasource:
+    username: ${LISHA_DB_USER:${USER}}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${LISHA_OIDC_ISSUER_URI:http://localhost:8180/realms/lisha-dunka}
+lisha:
+  playback:
+    grant-secret: ${LISHA_PLAYBACK_GRANT_SECRET:local-dev-only-secret-change-me-0123456789}
+    cdn-base-url: http://localhost:9000/lisha-media
+  monetization:
+    free-tier-max-quality: ${LISHA_FREE_TIER_MAX_QUALITY:STANDARD}

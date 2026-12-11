@@ -1,0 +1,17 @@
+# Build output
+backend/build/
+backend/.gradle/
+.kotlin/
+**/node_modules/
+**/.next/
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Local secrets
+.env
+.env.*
+!.env.example

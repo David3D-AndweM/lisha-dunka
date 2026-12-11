@@ -1,0 +1,20 @@
+spring:
+  datasource:
+    url: ${lisha.test.db.url}
+    username: ${lisha.test.db.user}
+    password: ${lisha.test.db.password}
+  flyway:
+    clean-disabled: false
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://issuer.test.invalid
+lisha:
+  playback:
+    grant-secret: test-secret-not-for-production-0123456789abcdef
+    cdn-base-url: https://cdn.test.invalid
+  ticketing:
+    expiry-sweep-interval-ms: 3600000
+  integrity:
+    evaluation-sweep-interval-ms: 3600000

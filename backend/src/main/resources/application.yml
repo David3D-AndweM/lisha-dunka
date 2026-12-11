@@ -1,0 +1,66 @@
+spring:
+  application:
+    name: lisha-dunka
+  datasource:
+    url: ${LISHA_DB_URL:jdbc:postgresql://localhost:5432/lisha_dunka_dev}
+    username: ${LISHA_DB_USER:lisha}
+    password: ${LISHA_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${LISHA_DB_POOL_SIZE:20}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # Each module owns a schema; Flyway manages all of them (history table lives in "platform").
+    schemas: platform,identity,finance,catalogue,playback,stream_integrity,monetization,ticketing
+    default-schema: platform
+    clean-disabled: true
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Required. Startup fails fast without a configured OIDC issuer.
+          issuer-uri: ${LISHA_OIDC_ISSUER_URI}
+          audiences: ${LISHA_OIDC_AUDIENCE:lisha-dunka-api}
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  error:
+    include-stacktrace: never
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+lisha:
+  security:
+    require-strong-auth-for-platform-roles: true
+  playback:
+    # Required: >= 32 bytes, supplied by the secret manager. No default on purpose.
+    grant-secret: ${LISHA_PLAYBACK_GRANT_SECRET}
+    grant-ttl: PT10M
+    cdn-base-url: ${LISHA_CDN_BASE_URL:https://media.invalid}
+    # Header set by the trusted edge (CDN/WAF) with the viewer's ISO country. Must be stripped from client input at the edge.
+    territory-header: ${LISHA_TERRITORY_HEADER:X-Lisha-Viewer-Country}
+  monetization:
+    # Free-tier max quality is a product decision (BP-03). Unset = no free tier.
+    free-tier-max-quality: ${LISHA_FREE_TIER_MAX_QUALITY:}
+  integrity:
+    evidence-window: PT6H
+    max-events-per-request: 50
+    evaluation-sweep-interval-ms: 60000
+  ticketing:
+    reservation-ttl: PT10M
+    expiry-sweep-interval-ms: 30000
+
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
