@@ -717,3 +717,116 @@ This specification is ready to guide implementation only when:
 * Production launch has an incident process, support workflow, rollback plan and verified restore evidence.
 
 Architecture is not complete because diagrams exist. It is complete when business policy, implementation invariants, operational ownership and evidence of correct behavior align.
+
+## 21. Architecture closure: policy, invariant, owner and evidence
+
+This section makes the architecture-ready statement executable. A capability is not launch-ready because its code merged or a happy-path demo passed. For every applicable control below, the release record must link the approved policy, the enforcing implementation, the accountable operational owner and retained evidence.
+
+### 21.1 Policy baseline
+
+The following are proposed platform policies. They establish safe default behavior; they do not choose commercial rates or replace legal review.
+
+| Policy ID | Baseline policy | Required approval / configurable decision |
+|---|---|---|
+| BP-01 Catalogue publication | A recording is not publicly playable until media validation, required moderation and rights approval have passed for the requested territory and date. | Rights owner approves acceptable evidence, reviewer authority and territory rules. |
+| BP-02 Rights uncertainty | Missing, disputed, expired or contradictory rights data prevents publication or places affected earnings on hold; it does not default to the uploader owning all rights. | Rights and legal owners define dispute notice, evidence, appeal and resolution timelines. |
+| BP-03 Playback eligibility | Only a server-authorized session for an available recording and valid entitlement can generate candidate stream evidence. Likes, shares, raw downloads and client-submitted play counts are not payable usage. | Product and rights owners approve entitlement and territory behavior, including offline use. |
+| BP-04 Stream qualification | Qualification uses a versioned policy and evidence corroborated by the platform. Policy changes are prospective and an accounting period records the policy version used. | Product, finance, fraud and legal owners approve threshold, replay treatment, evidence retention and appeal rules before any payable calculation. |
+| BP-05 Royalty pool | Only collected and reconciled revenue, less explicitly approved deductions, may fund a pool. Pool scope, eligible usage and rights must be consistently defined. Unapproved cross-currency or cross-territory pooling is prohibited. | Finance, product and legal approve pool dimensions, allocation percentage, deductions, FX and residual/holdback policy. |
+| BP-06 Royalty correction | A finalized calculation or statement is never silently edited. Corrections produce a traceable recalculation and compensating ledger entries. | Finance approves correction, approval and artist-notification procedures. |
+| BP-07 Financial posting | No displayed payable amount or payout is authoritative unless supported by a posted, balanced journal and reconciled source records. | Finance approves chart of accounts, close cadence, materiality and reconciliation tolerances. |
+| BP-08 Payout | Pay only a verified beneficiary through an approved provider and controlled payout workflow. Provider timeout is an unknown state; do not blindly retry. | Finance/legal approve KYC, payout thresholds, tax treatment, fees, dual-control limits and provider contracts. |
+| BP-09 Privileged access | Access is deny-by-default, scoped to a resource, least-privilege and revocable. Privileged finance and administrative actions require stronger authentication and audit. | Security and business owners approve role catalogue, MFA policy and dual-control thresholds. |
+| BP-10 Ticket sale | Inventory is reserved atomically; a reservation is not a ticket. Issue a valid ticket only after the configured payment confirmation. | Finance/legal approve seller-of-record, fund custody, refund, settlement and offline venue check-in policies. |
+| BP-11 Awards and charts | Rankings and votes use a published, versioned methodology and qualified inputs. Paid promotion is disclosed. Suspected manipulation is reviewable and appealable. | Product approves eligibility, time windows, vote limits, editorial intervention and appeals. |
+| BP-12 Personal data | Collect the minimum data needed for a documented purpose, restrict access, set retention/deletion rules and assess vendors and cross-border transfer before production use. | Privacy/legal owner approves data inventory, lawful basis, retention and jurisdiction-specific obligations. |
+
+No system should infer the unapproved values in the final column. Until the relevant policy is approved and versioned, the dependent financial or public capability remains disabled or operates in a clearly non-financial, non-public test mode.
+
+### 21.2 Enforceable invariant catalogue
+
+Each invariant must be enforced at the authoritative boundary, tested independently of the user interface and observable in production. A log message alone is not enforcement.
+
+| Invariant | Required implementation control | Failure behavior |
+|---|---|---|
+| INV-01 Resource authorization | Check actor, action, target resource, active grant and resource state in the application use case; constrain data access to the authorized resource. | Deny without revealing whether another user's private resource exists; emit a safe security audit event. |
+| INV-02 Publishability | Publication transition requires successful media, moderation and rights gates for the specified territory and effective time. | Reject transition; retain the draft and actionable failed-gate reason. |
+| INV-03 Rights coverage | Every payable usage resolves to an approved rights snapshot covering recording, territory and period; approved splits satisfy the configured completeness rule. | Exclude from payable calculation and create a rights exception/hold; never assign an implicit 100% share. |
+| INV-04 Playback grant | Grant is short-lived, scoped to account/session, recording and rendition; API does not expose storage credentials. | Deny or expire access; media remains private at origin. |
+| INV-05 Evidence idempotency | A stable event key and session/grant binding prevent duplicate or cross-session evidence from increasing qualified usage. | Return the prior result for a duplicate key or reject conflicting reuse; emit a counter/exception. |
+| INV-06 Policy reproducibility | Qualification and royalty runs reference immutable policy versions and frozen input snapshots. | Refuse finalization if a referenced policy/input is missing or changed. |
+| INV-07 Pool conservation | For every finalized pool and currency, allocations plus explicitly classified residual/holdback equal the distributable amount under the approved rounding policy. | Fail validation; no statements or journals are posted. |
+| INV-08 Ledger integrity | Posted debits equal credits per currency; posted lines cannot be updated/deleted; every reversal references the original. | Database/service rejects the write and pages finance engineering if a posting invariant is violated. |
+| INV-09 Provider idempotency | Each external operation and webhook has a persisted idempotency/inbox record and provider reference. | Duplicate delivery is a no-op; ambiguous timeout is reconciled before retry. |
+| INV-10 Inventory safety | Reservation decrements available inventory atomically; expiry, cancellation and payment transitions release/consume it once. | Reject excess quantity; transaction rollback preserves non-negative inventory. |
+| INV-11 Audit completeness | Sensitive actions record actor/service identity, action, resource, time, reason, correlation ID and outcome in protected append-only audit storage. | High-risk action fails closed if required audit persistence is unavailable. |
+| INV-12 Recovery evidence | Financial and catalogue recovery can be demonstrated from protected backups and recorded recovery procedures. | Production launch is blocked until restore exercise meets approved RPO/RTO and integrity checks. |
+
+### 21.3 Operational ownership and decision rights
+
+Assign named people and deputies in the production readiness record. The roles below are accountable functions, not placeholder approval by an unspecified engineering team.
+
+| Capability / control | Accountable owner | Responsible operator | Required consultation | Operational boundary |
+|---|---|---|---|---|
+| Product scope, listener behavior and chart policy | Product owner | Product manager / discovery owner | Artist representatives, engineering, support | Owns user-visible policy and published methodology; cannot approve its own financial controls. |
+| Catalogue rights, takedown and dispute | Rights/compliance owner | Rights reviewer / content operations | Legal counsel, artist support, catalogue engineering | Can hold/release content under documented evidence and appeal workflow; cannot edit ledger entries. |
+| Stream integrity and qualification | Trust/fraud owner | Integrity analyst / backend on-call | Finance, product, privacy, security | Owns review queue, policy-version rollout and appeals; cannot change finalized statements directly. |
+| Revenue close, royalty calculation and ledger | Finance controller | Finance operations plus finance-engineering operator | Product, rights, legal, security | Approves source reconciliation and period close; calculation author and payout approver must be separated for configured high-risk actions. |
+| Payout provider operations | Finance controller | Authorized payout operator | Provider support, legal/compliance, security | Verifies beneficiaries, handles unknown outcomes and reconciles provider settlement before closure. |
+| Identity, authorization and security incident | Security owner | Security/on-call engineer | Identity owner, privacy/legal, operations | Can revoke sessions/credentials and isolate affected systems; access changes are audited. |
+| Service availability, backup and restore | Engineering service owner | Platform/SRE on-call | Security, finance for financial systems, product | Owns SLOs, alert response, deployment rollback and restore tests; publishes incident review actions. |
+| Ticket inventory and event-day operations | Events business owner | Event operations lead | Finance, payment provider, venue, support | Owns sale windows, inventory, check-in fallback and refunds under approved funds-flow policy. |
+| Privacy, retention and vendor review | Privacy/legal owner | Data steward / service owner | Security, product, vendors | Approves purpose, retention, access and deletion; verifies processor/data-flow register. |
+
+**Separation of duties:** the same individual may hold multiple roles in a small team only where approved compensating controls exist. For royalty finalization and high-risk payouts, require at least two distinct authenticated approvers, immutable audit and a reconciliation report. Record exceptions, duration and review date; never use shared accounts.
+
+**On-call readiness:** every production service and critical business workflow has a primary and backup owner, escalation contact, supported hours, runbook, dependency map and authority to pause the affected workflow. If no staffed response exists for a capability, keep that capability disabled rather than implying 24/7 operations.
+
+### 21.4 Evidence and release acceptance matrix
+
+Evidence must be reproducible and tied to a source revision, build artifact, environment, test data/policy version, run timestamp and reviewer. Store links in the release record; redact credentials and personal information. A screenshot or verbal demo alone is not sufficient for financial, authorization or recovery controls.
+
+| Evidence ID | Scenario and expected result | Minimum retained evidence | Release gate |
+|---|---|---|---|
+| EV-01 | Artist A attempts to edit, review or publish Artist B's release without an active grant. Every request is denied; no state changes occur; an audit/security event is recorded. | Automated negative authorization test report and audit assertion. | Required before artist portal launch. |
+| EV-02 | Release lacks approved rights, has a conflicting split, is out of territory or outside its license window. It cannot be published or played in that scope. | Rights-policy test fixtures, state-transition test report and reviewer workflow evidence. | Required before public catalogue launch. |
+| EV-03 | Unscanned, malformed, oversized or failed-transcode media is submitted. Asset remains quarantined; no playback grant can be issued. | Upload/worker integration test report, quarantine record and resource-limit configuration review. | Required before accepting artist uploads. |
+| EV-04 | Playback is requested for expired entitlement, unavailable territory, suspended release or expired grant. Access is denied and no qualified stream is recorded. | API integration test report plus CDN/origin access-control check. | Required before streaming launch. |
+| EV-05 | A valid evidence event is replayed with the same idempotency key, then conflicting content is sent with that key. First is applied once; duplicate has no second effect; conflict is rejected and observable. | Consumer integration test, event-store uniqueness assertion and duplicate/conflict metrics. | Required before stream counts feed charts or earnings. |
+| EV-06 | Synthetic royalty period is calculated twice from the same frozen inputs and policy. Outputs match byte-for-byte or by documented canonical checksum; total allocation conserves the approved pool. | Fixture, policy version, input manifest/checksums, run output and independent finance review. | Required before statements are shown as payable. |
+| EV-07 | An unresolved rights claim or open fraud review affects a calculation. The affected amount is held/excluded under approved policy and is not silently assigned to another party. | Test report, exception/hold report and rights/finance sign-off. | Required before royalty finalization. |
+| EV-08 | Attempts to post an unbalanced journal, edit a posted line or reverse without a reference. All are rejected; a valid compensating reversal remains balanced and linked. | Database constraint/service tests and immutable journal audit sample. | Required before any production financial posting. |
+| EV-09 | Provider sends duplicate webhook; payout request times out after provider acceptance. Duplicate has no extra effect; timeout is reconciled by querying provider before any retry. | Signed webhook fixtures, adapter test report, reconciliation case and operator runbook exercise. | Required before live payment/payout integration. |
+| EV-10 | Concurrent buyers reserve more tickets than available; callback arrives late or twice; ticket is checked in twice. Inventory never goes negative/oversells, payment is handled by approved late-payment policy, and second check-in is rejected. | Concurrent load test, provider simulation report, database invariant checks and event-day procedure. | Required before ticket sales. |
+| EV-11 | Restore a production-like backup into an isolated environment. Recovered catalogue and ledger samples reconcile; measured recovery meets approved RPO/RTO. | Dated restore report, checksums/reconciliation, timing and action items. | Required before production launch and at the approved recurring cadence. |
+| EV-12 | Queue, identity provider, storage/CDN or payment provider degrades. User impact is bounded, no financial state is fabricated, alerts route to the owner and recovery follows runbook. | Failure-injection report, alert delivery evidence and incident exercise review. | Required before relying on the dependency in production. |
+| EV-13 | Sensitive admin, finance and rights actions are attempted with missing MFA, insufficient role, stale grant or missing reason/approval. Request is denied and no partial side effect occurs. | Authorization/security test report and audit review sample. | Required before operations console launch. |
+| EV-14 | Personal-data access, export, retention expiry and deletion workflow is exercised against approved policy. | Data inventory, test record, deletion/retention evidence and privacy owner sign-off. | Required before loading production personal data. |
+
+### 21.5 Release record and go/no-go checklist
+
+For each release, complete and retain:
+
+```text
+Release:
+Source revision and artifact digest:
+Environment and deployment window:
+Applicable policy IDs and versions:
+Applicable invariant IDs:
+Evidence IDs and report links:
+Known exceptions (risk, compensating control, approver, expiry):
+Service owner and backup:
+Rollback / pause procedure:
+RPO and RTO evidence (where applicable):
+Product approval:
+Rights/legal approval (where applicable):
+Finance approval (where applicable):
+Security/privacy approval (where applicable):
+Go/no-go decision, approver and timestamp:
+```
+
+**No-go conditions:** an unapproved business policy is being implemented as if final; a critical invariant has no enforcement or test; an evidence row for the launch scope is missing or failing; no accountable owner or escalation path exists; a financial or rights exception is silently ignored; or rollback/recovery cannot be demonstrated.
+
+### 21.6 Closure rule
+
+An item is closed only when its policy owner has approved the versioned rule, engineering can point to the enforcing boundary, an operational owner accepts the runbook and escalation duty, and the evidence matrix contains passing, reviewable proof. Open policy decisions remain explicit blockers for their dependent capabilities; they are not waived by architecture approval.
