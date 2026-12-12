@@ -1,0 +1,43 @@
+# Reference production shape (TDS §4.3, §9.1, §13.1). Illustrative: adapt to the chosen platform (D-06).
+# The media worker is isolated: no internet route, read-only root, tmpfs scratch, dropped capabilities,
+# bounded CPU/memory/PIDs. It reaches only PostgreSQL, object storage and clamd on the internal network.
+name: lisha-dunka
+
+networks:
+  edge: {}              # ingress to the API only
+  internal:
+    internal: true      # no route to the internet
+
+services:
+  api:
+    image: lisha-api:${VERSION}
+    networks: [edge, internal]
+    env_file: api.env   # LISHA_DB_*, LISHA_OIDC_*, LISHA_PLAYBACK_GRANT_SECRET, LISHA_S3_* (from the secret manager)
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      replicas: 2
+      resources: { limits: { cpus: "2", memory: 1g } }
+
+  media-worker:
+    image: lisha-media-worker:${VERSION}
+    networks: [internal]
+    # worker.env: LISHA_DB_*, LISHA_S3_*, LISHA_CLAMD_HOST=clamav, LISHA_OIDC_ISSUER_URI (public value).
+    # LISHA_PLAYBACK_GRANT_SECRET must be a random throwaway here: the worker never signs grants and must not hold the real key.
+    env_file: worker.env
+    read_only: true
+    tmpfs: ["/tmp:size=4g,mode=1700"]   # scratch for one job at a time; sized for the largest accepted master
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    deploy:
+      replicas: 1
+      resources: { limits: { cpus: "2", memory: 2g } }
+
+  clamav:
+    image: clamav/clamav:1.4
+    networks: [internal]   # signature updates need an egress proxy or a mirror inside the network
+    deploy:
+      resources: { limits: { memory: 3g } }

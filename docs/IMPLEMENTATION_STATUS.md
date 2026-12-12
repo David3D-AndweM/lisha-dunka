@@ -5,7 +5,7 @@ Maps the TDS invariants (§21.2) and evidence matrix (§21.4) to enforcing code 
 release gates still needs a reviewer, a policy version and a retained report (TDS §21.4); a passing
 test is necessary, not sufficient.
 
-Last updated: 2026-12-12 — milestone M0/M1/M2 core slice, plus ledger, royalty engine and ticket inventory.
+Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork and worker isolation.
 
 ## Invariants
 
@@ -13,10 +13,10 @@ Last updated: 2026-12-12 — milestone M0/M1/M2 core slice, plus ledger, royalty
 |---|---|---|---|
 | INV-01 Resource authorization | `identity/AuthorizationService`, every use case in `catalogue`, `ticketing`, `streamintegrity` | `CatalogueAuthorizationTest`, `TicketInventoryTest`, `PlaybackAndEvidenceTest` | Enforced |
 | INV-02 Publishability | `catalogue/CatalogueModel.publicationGateFailures`, `CatalogueService.publish` | `CatalogueAuthorizationTest` (EV-02 cases) | Enforced (rights gate is a release-level decision until the Rights module exists) |
-| INV-03 Rights coverage | `royalty/RightsResolver` | `StreamshareCalculatorTest` | Enforced in the calculator; rights persistence not built |
-| INV-04 Playback grant | `playback/PlaybackGrantSigner`, `PlaybackService` | `PlaybackAndEvidenceTest` | Enforced in API; **CDN edge verifier not built** |
+| INV-03 Rights coverage | `rights/RightsService` (versioned, reviewed splits totalling 10,000 bps) + `royalty/RightsResolver` | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` | Enforced |
+| INV-04 Playback grant | `playback/PlaybackGrantSigner` (grant as path prefix), `infra/edge/verify-grant.mjs` | `PlaybackAndEvidenceTest`, `GrantContractTest` + `verify-grant.test.mjs` (shared vectors) | Enforced; edge reference implementation must be deployed on the chosen CDN |
 | INV-05 Evidence idempotency | `stream_integrity.evidence` unique key + `StreamIntegrityService.ingest` | `PlaybackAndEvidenceTest` | Enforced |
-| INV-06 Policy reproducibility | Append-only `qualification_policies`; decision unique per (session, policy) | `PlaybackAndEvidenceTest`, `QualificationEvaluatorTest` | Partial — royalty run snapshots not persisted yet |
+| INV-06 Policy reproducibility | Append-only stream and royalty policies; frozen run inputs/outputs; checksum re-verified before finalization | `RoyaltyRunWorkflowTest`, `PlaybackAndEvidenceTest` | Enforced |
 | INV-07 Pool conservation | `StreamshareCalculator` (exact integer apportionment + runtime check) | `StreamshareCalculatorTest` (300 randomized pools) | Enforced |
 | INV-08 Ledger integrity | `V2__finance_ledger.sql` triggers/constraints + `LedgerService` | `LedgerIntegrityTest` | Enforced at DB level |
 | INV-09 Provider idempotency | — | — | **Not built** (no payment adapters yet) |
@@ -30,26 +30,25 @@ Last updated: 2026-12-12 — milestone M0/M1/M2 core slice, plus ledger, royalty
 |---|---|---|
 | EV-01 | `CatalogueAuthorizationTest` | Reviewer sign-off |
 | EV-02 | `CatalogueAuthorizationTest` | Territory/window rights at recording level; Rights module |
-| EV-03 | — | Upload pipeline, scanning, FFmpeg worker not built |
+| EV-03 | `MediaPipelineTest`, `ArtworkPipelineTest`, `ScannerAndToolsTest`, `WorkerModeSecurityTest` (checksum, non-audio, EICAR, video, too-short, non-square/small artwork, EXIF stripping, scanner outage, stale-upload race, abandoned-upload expiry; real FFmpeg) | Image build and the hardened worker deployment exercised in staging (`infra/deploy/compose.production-example.yml`); real clamd |
 | EV-04 | `PlaybackAndEvidenceTest` | CDN/origin access-control check |
 | EV-05 | `PlaybackAndEvidenceTest` | Duplicate/conflict metrics |
-| EV-06 | `StreamshareCalculatorTest` | Persisted run artifact + independent finance review |
-| EV-07 | `StreamshareCalculatorTest` | Fraud-review holds; persisted exception report |
+| EV-06 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (tampered inputs block finalization) | Independent finance review of a synthetic period |
+| EV-07 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (disputed rights held, posted to ROYALTY_HELD) | Fraud-review holds; hold release workflow |
 | EV-08 | `LedgerIntegrityTest` | Chart of accounts approval |
 | EV-09 | — | Payment adapters not built |
 | EV-10 | `TicketInventoryTest` | Payment provider simulation; event-day procedure |
 | EV-11, EV-12, EV-14 | — | Operational exercises |
-| EV-13 | `CatalogueAuthorizationTest` (MFA required for platform roles) | Dual control for payouts/royalty finalization |
+| EV-13 | `CatalogueAuthorizationTest` (MFA), `RoyaltyRunWorkflowTest` (calculator ≠ approver, also a DB constraint; proposer ≠ rights reviewer) | Dual control for payouts |
 
 ## Deliberately not built yet (next increments, in dependency order)
 
-1. **Royalty run persistence and finalization** — persist frozen inputs + `CalculationResult`, two-person approval, then post accrual journals via `LedgerService`.
-2. **Media pipeline (M1)** — presigned MinIO uploads, quarantine, malware scan, isolated FFmpeg worker, renditions, CDN token verification at the edge.
-3. **Rights module** — rights claims/splits per recording, territory/time windows, disputes; feeds `RightsSnapshot`.
-4. **Transactional outbox** — Spring Modulith event publication registry (JDBC) for `ReleasePublished`, etc.
-5. **Payment adapters (INV-09)** — provider-neutral port; Zambia rails chosen per D-05.
-6. **Listener library, search, charts, awards (M4)**.
-7. **Clients** — Next.js web/artist portal and Flutter app, generated from the OpenAPI contract.
+1. **Revenue reconciliation**: royalty runs currently take reconciled net revenue plus a reference as input from finance. Next is to derive it from subscription receipts.
+2. **Payouts and payment adapters (INV-09)**: beneficiary verification, payout batches with dual control, and a provider-neutral port, with Zambia rails chosen per D-05.
+3. **Hold release workflow**: when a dispute resolves, move ROYALTY_HELD to payees through a reviewed journal.
+4. **Transactional outbox**: Spring Modulith event publication registry for `ReleasePublished`, `RoyaltyRunFinalized`, and similar events.
+5. **Listener library, search, charts, awards (M4)**.
+6. **Clients**: Next.js web/artist portal and Flutter app, generated from the OpenAPI contract.
 
 ## Open policy decisions this code intentionally does not choose
 

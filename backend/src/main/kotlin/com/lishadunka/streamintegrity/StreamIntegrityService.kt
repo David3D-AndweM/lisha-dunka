@@ -126,16 +126,36 @@ class StreamIntegrityService(
 
         jdbc.sql(
             """
-            insert into stream_integrity.qualification_decisions (id, session_id, recording_id, policy_version, qualified, reason)
-            values (:id, :session, :recording, :policy, :qualified, :reason)
+            insert into stream_integrity.qualification_decisions
+                (id, session_id, recording_id, policy_version, qualified, reason, territory, session_started_at)
+            values (:id, :session, :recording, :policy, :qualified, :reason, :territory, :startedAt)
             on conflict (session_id, policy_version) do nothing
             """,
         )
             .param("id", UUID.randomUUID()).param("session", sessionId).param("recording", session.recordingId)
             .param("policy", policy.version).param("qualified", outcome.qualified).param("reason", outcome.reason.name)
+            .param("territory", session.territory).param("startedAt", Timestamp.from(session.createdAt))
             .update()
         return decision(sessionId, policy.version)
     }
+
+    /**
+     * Qualified streams per recording for a royalty pool: sessions authorized in [territory] within
+     * [fromInclusive, toExclusive). Each session counts at most once (unique decision per session and policy,
+     * and only the policy in force at session start produces a decision).
+     */
+    fun qualifiedUsage(territory: String, fromInclusive: Instant, toExclusive: Instant): Map<UUID, Long> =
+        jdbc.sql(
+            """
+            select recording_id, count(distinct session_id) as streams from stream_integrity.qualification_decisions
+             where qualified and territory = :territory and session_started_at >= :from and session_started_at < :to
+             group by recording_id
+            """,
+        )
+            .param("territory", territory).param("from", Timestamp.from(fromInclusive)).param("to", Timestamp.from(toExclusive))
+            .query { rs, _ -> rs.getObject("recording_id", UUID::class.java) to rs.getLong("streams") }
+            .list()
+            .toMap()
 
     fun qualifiedCount(recordingId: UUID): Int =
         jdbc.sql("select count(*) from stream_integrity.qualification_decisions where recording_id = :id and qualified")

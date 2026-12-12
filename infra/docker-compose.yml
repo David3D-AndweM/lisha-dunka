@@ -28,6 +28,21 @@ services:
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: [miniodata:/data]
 
+  minio-init:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on: [minio]
+    entrypoint: >
+      /bin/sh -c "until mc alias set local http://minio:9000 $${MINIO_USER} $${MINIO_PASSWORD}; do sleep 1; done;
+      mc mb --ignore-existing local/lisha-quarantine local/lisha-masters local/lisha-media;
+      mc ilm rule add --expire-days 2 local/lisha-quarantine || true"
+    environment:
+      MINIO_USER: ${LOCAL_MINIO_USER:-lisha-local}
+      MINIO_PASSWORD: ${LOCAL_MINIO_PASSWORD:-lisha-local-only-secret}
+
+  clamav:
+    image: clamav/clamav:1.4
+    ports: ["127.0.0.1:3310:3310"]
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.3.3
     command: start-dev --import-realm --http-port=8180

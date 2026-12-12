@@ -40,7 +40,7 @@ class ReleaseRepository(private val jdbc: JdbcClient) {
     fun find(id: UUID, forUpdate: Boolean = false): Release? {
         val lock = if (forUpdate) " for update" else ""
         val header = jdbc.sql(
-            "select id, artist_id, title, release_type, status, rights_status, territories, available_from, available_to from catalogue.releases where id = :id$lock",
+            "select id, artist_id, title, release_type, status, rights_status, territories, available_from, available_to, artwork_status, artwork_path from catalogue.releases where id = :id$lock",
         )
             .param("id", id)
             .query { rs, _ -> mapRelease(rs) }
@@ -75,6 +75,11 @@ class ReleaseRepository(private val jdbc: JdbcClient) {
             .update()
     }
 
+    fun updateArtwork(id: UUID, status: ArtworkStatus, path: String?) {
+        jdbc.sql("update catalogue.releases set artwork_status = :status, artwork_path = coalesce(:path, artwork_path), updated_at = now() where id = :id")
+            .param("status", status.name).param("path", path).param("id", id).update()
+    }
+
     fun updateRightsStatus(id: UUID, status: RightsReviewStatus) {
         jdbc.sql("update catalogue.releases set rights_status = :status, updated_at = now() where id = :id")
             .param("status", status.name).param("id", id).update()
@@ -103,5 +108,7 @@ class ReleaseRepository(private val jdbc: JdbcClient) {
         availableFrom = rs.getTimestamp("available_from")?.toInstant(),
         availableTo = rs.getTimestamp("available_to")?.toInstant(),
         recordings = emptyList(),
+        artworkStatus = ArtworkStatus.valueOf(rs.getString("artwork_status")),
+        artworkPath = rs.getString("artwork_path"),
     )
 }

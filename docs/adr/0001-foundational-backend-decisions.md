@@ -34,6 +34,32 @@ for authorization, rights, inventory and money. These choices are expensive to r
 9. **Tests use real PostgreSQL**, not H2 or mocks, because the invariants live in PostgreSQL. CI uses a service
    container; locally, any PostgreSQL 14+ works (Testcontainers can replace this when Docker is always available).
 
+10. **Royalty runs (added 2026-12-12).** A pool is territory × currency × UTC calendar period. Usage is
+    qualified sessions authorized in that territory and period, one per session. Runs freeze their inputs
+    (usage, rights snapshots, policy) and outputs. Approval recomputes from the frozen rows and refuses on any
+    checksum mismatch. The calculator and approver must be different people, enforced in code and by a
+    database CHECK. Corrections create a new run; approving it reverses the prior accrual and supersedes that
+    run. Pools are not yet split by plan or revenue source; that needs the revenue reconciliation module.
+
+11. **Media pipeline (added 2026-12-12).** Clients upload directly to a private quarantine bucket via a
+    single-key presigned PUT; the API never relays audio. A durable Postgres job table (`FOR UPDATE SKIP LOCKED`,
+    leases for crash recovery) feeds a worker that runs only where `lisha.media.worker.enabled=true`. The worker
+    verifies size and SHA-256, sniffs the container from bytes, scans with clamd (fail closed), probes and
+    transcodes with FFmpeg (no shell, file-only protocol whitelist, timeouts, metadata stripped), then writes
+    asset-scoped immutable HLS renditions so re-uploads never collide with CDN caches. Content problems are
+    terminal; infrastructure problems retry with backoff then fail closed. Loudness is measured (EBU R128) for
+    client-side normalization, not applied. Playback grants moved from a query parameter to a `/g/{grant}/`
+    path prefix because HLS segment URLs are relative to the manifest. The token format is pinned by shared
+    test vectors on the Kotlin and edge sides.
+
+12. **Artwork and worker isolation (added 2026-12-12).** Cover artwork uses the same quarantine, scan and job
+    pipeline; FFmpeg probes dimensions from headers before decoding (bounded 1000–6000 px, square) and renders
+    JPEG derivatives with all metadata, including EXIF GPS, removed. Validated artwork is a submission gate. Media
+    reports outcomes into catalogue (as with audio), avoiding a catalogue→media dependency. One image builds two
+    targets: `api` (no FFmpeg, worker off) and `worker` (FFmpeg, `serve-api=false` so only health answers). The
+    worker runs read-only on an internal-only network with tmpfs scratch and resource limits, and holds a
+    throwaway grant secret rather than the real one.
+
 ## Consequences
 
 - Moving a module to its own service later is a schema move plus replacing in-process calls with an API or events.

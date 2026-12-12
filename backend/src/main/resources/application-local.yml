@@ -13,3 +13,13 @@ lisha:
     cdn-base-url: http://localhost:9000/lisha-media
   monetization:
     free-tier-max-quality: ${LISHA_FREE_TIER_MAX_QUALITY:STANDARD}
+  media:
+    storage:
+      # Offline default. To use MinIO from infra/docker-compose.yml set LISHA_STORAGE_KIND=s3 and the LISHA_S3_* variables.
+      kind: ${LISHA_STORAGE_KIND:filesystem}
+      filesystem-root: ${LISHA_LOCAL_STORAGE_ROOT:build/local-storage}
+    scanner:
+      # Start clamav from infra/docker-compose.yml and set LISHA_MALWARE_SCANNER=clamd to scan locally.
+      mode: ${LISHA_MALWARE_SCANNER:disabled-unsafe}
+    worker:
+      enabled: ${LISHA_MEDIA_WORKER_ENABLED:true}

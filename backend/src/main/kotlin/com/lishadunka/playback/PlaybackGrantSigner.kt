@@ -34,8 +34,9 @@ data class GrantClaims(val sessionId: UUID, val recordingId: UUID, val quality: 
 
 /**
  * Short-lived, scoped playback grant (INV-04): HMAC-SHA256 over session, recording, rendition quality and expiry.
- * The CDN edge verifies the same token before serving segments from the private origin; the API never
- * serves audio bytes or exposes storage credentials. Rotation: add a key id prefix when a second key is introduced.
+ * The CDN edge verifies the same token (reference implementation: infra/edge/verify-grant.mjs, cross-checked
+ * against shared test vectors) before serving from the private origin; the API never serves audio bytes or exposes
+ * storage credentials. Rotation: add a key id prefix when a second key is introduced.
  */
 @Component
 class PlaybackGrantSigner(private val properties: PlaybackProperties) {
@@ -59,8 +60,13 @@ class PlaybackGrantSigner(private val properties: PlaybackProperties) {
         return claims.takeIf { now.isBefore(it.expiresAt) }
     }
 
-    fun mediaUrl(claims: GrantClaims, token: String): String =
-        "${properties.cdnBaseUrl.toString().trimEnd('/')}/recordings/${claims.recordingId}/${claims.quality.name.lowercase()}/index.m3u8?grant=$token"
+    /**
+     * The grant is a path prefix, not a query parameter: HLS players resolve segment URIs relative to the manifest,
+     * so every segment request carries the same `/g/{grant}/` prefix for the edge to verify and strip. The edge must
+     * cache on the origin path (without the prefix) and check that the path's recording and quality match the claims.
+     */
+    fun mediaUrl(token: String, renditionPath: String): String =
+        "${properties.cdnBaseUrl.toString().trimEnd('/')}/g/$token/${renditionPath.trim('/')}/index.m3u8"
 
     private fun payloadOf(c: GrantClaims) = "${c.sessionId}|${c.recordingId}|${c.quality}|${c.expiresAt.epochSecond}"
 

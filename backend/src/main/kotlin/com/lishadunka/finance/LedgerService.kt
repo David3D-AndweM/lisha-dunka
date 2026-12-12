@@ -22,12 +22,29 @@ class LedgerService(private val jdbc: JdbcClient) {
 
     @Transactional
     fun openAccount(code: String, name: String, type: AccountType, currency: CurrencyCode): LedgerAccount {
-        require(code.matches(Regex("^[A-Z0-9_:.-]{3,120}$"))) { "invalid ledger account code" }
+        require(code.matches(ACCOUNT_CODE)) { "invalid ledger account code" }
         val id = UUID.randomUUID()
         jdbc.sql("insert into finance.ledger_accounts (id, code, name, account_type, currency) values (:id, :code, :name, :type, :currency)")
             .param("id", id).param("code", code).param("name", name).param("type", type.name).param("currency", currency.code)
             .update()
         return LedgerAccount(id, code, name, type, currency)
+    }
+
+    /** Returns the account with [code], opening it if absent. Safe under concurrent callers. */
+    @Transactional
+    fun openOrGet(code: String, name: String, type: AccountType, currency: CurrencyCode): LedgerAccount {
+        require(code.matches(ACCOUNT_CODE)) { "invalid ledger account code" }
+        jdbc.sql(
+            "insert into finance.ledger_accounts (id, code, name, account_type, currency) values (:id, :code, :name, :type, :currency) on conflict (code) do nothing",
+        )
+            .param("id", UUID.randomUUID()).param("code", code).param("name", name).param("type", type.name).param("currency", currency.code)
+            .update()
+        val id = jdbc.sql("select id from finance.ledger_accounts where code = :code").param("code", code).query(UUID::class.java).single()
+        val existing = account(id)
+        if (existing.type != type || existing.currency != currency) {
+            throw DomainException(ErrorCode.INVARIANT_VIOLATION, "Ledger account $code exists with a different type or currency")
+        }
+        return existing
     }
 
     fun account(id: UUID): LedgerAccount =
@@ -122,5 +139,9 @@ class LedgerService(private val jdbc: JdbcClient) {
             .single()
         if (existingHash != fingerprint) throw idempotencyKeyReused()
         return journal(existingId)
+    }
+
+    private companion object {
+        val ACCOUNT_CODE = Regex("^[A-Za-z0-9_:.-]{3,120}$")
     }
 }

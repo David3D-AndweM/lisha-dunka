@@ -15,6 +15,9 @@ sealed interface RecordingAvailability {
 @Service
 class CatalogueAvailability(private val releases: ReleaseRepository) {
 
+    /** The artist whose catalogue contains the recording, or null if the recording does not exist. */
+    fun owningArtist(recordingId: UUID): UUID? = releases.findRecordingRelease(recordingId)?.let { releases.load(it).artistId }
+
     fun availabilityOf(recordingId: UUID, territory: String, at: Instant): RecordingAvailability {
         val releaseId = releases.findRecordingRelease(recordingId) ?: return RecordingAvailability.NotFound
         val release = releases.load(releaseId)

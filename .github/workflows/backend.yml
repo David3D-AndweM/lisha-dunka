@@ -3,9 +3,9 @@ name: backend
 on:
   push:
     branches: [main]
-    paths: ["backend/**", ".github/workflows/backend.yml"]
+    paths: ["backend/**", "infra/edge/**", ".github/workflows/backend.yml"]
   pull_request:
-    paths: ["backend/**", ".github/workflows/backend.yml"]
+    paths: ["backend/**", "infra/edge/**", ".github/workflows/backend.yml"]
 
 permissions:
   contents: read
@@ -33,6 +33,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Install FFmpeg (media pipeline tests run the real tool)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Test (unit, integration, module boundaries)
         env:
           LISHA_TEST_DB_URL: jdbc:postgresql://localhost:5432/lisha_dunka_test
@@ -45,3 +47,13 @@ jobs:
         with:
           name: backend-test-reports
           path: backend/build/reports/tests/test
+
+  edge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Edge grant verifier contract tests
+        run: node --test infra/edge/verify-grant.test.mjs

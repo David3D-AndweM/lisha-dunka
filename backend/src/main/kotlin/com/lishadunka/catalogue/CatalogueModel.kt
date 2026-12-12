@@ -11,6 +11,8 @@ enum class RightsReviewStatus { PENDING, APPROVED, DISPUTED }
 
 enum class MediaStatus { PENDING, VALIDATED, FAILED }
 
+enum class ArtworkStatus { MISSING, PENDING, VALIDATED, FAILED }
+
 /**
  * Publication lifecycle (TDS §9.1). Upload/processing sub-states live on each recording's media status;
  * the release only becomes playable through an explicit, gated transition to PUBLISHED.
@@ -51,12 +53,16 @@ data class Release(
     val availableFrom: Instant?,
     val availableTo: Instant?,
     val recordings: List<Recording>,
+    val artworkStatus: ArtworkStatus = ArtworkStatus.MISSING,
+    /** Media-origin path prefix of the current artwork renditions (public once the release is published). */
+    val artworkPath: String? = null,
 ) {
     /** Gates for leaving DRAFT; returns the failed gates so the artist gets actionable feedback. */
     fun submissionGateFailures(): List<String> = buildList {
         if (recordings.isEmpty()) add("release has no recordings")
         if (recordings.any { it.mediaStatus != MediaStatus.VALIDATED }) add("all recordings must have validated media")
         if (territories.isEmpty()) add("at least one territory is required")
+        if (artworkStatus != ArtworkStatus.VALIDATED) add("validated cover artwork is required")
         if (type == ReleaseType.SINGLE && recordings.size > 3) add("a single may contain at most 3 recordings")
     }
 

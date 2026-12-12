@@ -64,7 +64,7 @@ class PlaybackAndEvidenceTest : IntegrationTest() {
         val claims = assertNotNull(signer.verify(tree.get("playbackGrant").asString(), Instant.now()))
 
         assertEquals(track.recordingId, claims.recordingId)
-        assertTrue(tree.get("mediaUrl").asString().startsWith("https://cdn.test.invalid/recordings/"))
+        assertTrue(tree.get("mediaUrl").asString().startsWith("https://cdn.test.invalid/g/${tree.get("playbackGrant").asString()}/recordings/${track.recordingId}/"))
         assertEquals(null, signer.verify(tree.get("playbackGrant").asString(), Instant.now().plusSeconds(3600)), "grant must expire")
         assertEquals(null, signer.verify(tree.get("playbackGrant").asString().dropLast(2) + "xx", Instant.now()), "tampered grant rejected")
     }

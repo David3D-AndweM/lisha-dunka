@@ -4,6 +4,7 @@ import com.lishadunka.identity.AccountService
 import com.lishadunka.identity.Actor
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.MethodParameter
@@ -28,8 +29,23 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 @Configuration
 class SecurityConfig {
 
+    /**
+     * Worker deployments set `lisha.runtime.serve-api=false`: only health probes answer, so a mis-exposed worker
+     * cannot serve the API.
+     */
     @Bean
-    fun apiSecurity(http: HttpSecurity): SecurityFilterChain {
+    fun apiSecurity(http: HttpSecurity, @Value("\${lisha.runtime.serve-api:true}") serveApi: Boolean): SecurityFilterChain {
+        if (!serveApi) {
+            http {
+                csrf { disable() }
+                sessionManagement { sessionCreationPolicy = SessionCreationPolicy.STATELESS }
+                authorizeHttpRequests {
+                    authorize("/actuator/health/**", permitAll)
+                    authorize(anyRequest, denyAll)
+                }
+            }
+            return http.build()
+        }
         http {
             csrf { disable() }
             sessionManagement { sessionCreationPolicy = SessionCreationPolicy.STATELESS }

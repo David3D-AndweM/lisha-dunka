@@ -16,6 +16,10 @@ import org.springframework.security.oauth2.jwt.JwtDecoder
 import org.springframework.security.oauth2.jwt.JwtException
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt
 import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.nio.file.Files
+import java.nio.file.Path
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.RequestPostProcessor
 import java.time.Instant
@@ -68,5 +72,20 @@ abstract class IntegrationTest {
 
     companion object {
         const val TEST_ISSUER = "https://issuer.test.invalid"
+
+        /** Shared for the JVM so the cached Spring context keeps pointing at live resources. */
+        val clamd = FakeClamd()
+        val storageRoot: Path = Files.createTempDirectory("lisha-test-storage-")
+
+        @JvmStatic
+        @DynamicPropertySource
+        fun mediaProperties(registry: DynamicPropertyRegistry) {
+            registry.add("lisha.media.storage.kind") { "filesystem" }
+            registry.add("lisha.media.storage.filesystem-root") { storageRoot.toString() }
+            registry.add("lisha.media.scanner.mode") { "clamd" }
+            registry.add("lisha.media.scanner.host") { "127.0.0.1" }
+            registry.add("lisha.media.scanner.port") { clamd.port }
+            registry.add("lisha.media.worker.enabled") { false }
+        }
     }
 }

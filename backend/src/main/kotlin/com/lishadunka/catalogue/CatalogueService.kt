@@ -88,10 +88,45 @@ class CatalogueService(
         return recording.id
     }
 
-    /** Called by the media pipeline after validation/transcoding completes. Not exposed to clients. */
+    /**
+     * Authorizes replacing a recording's audio: the actor must edit the owning artist's catalogue and the release must
+     * still be a draft. A missing recording and a foreign one are indistinguishable (INV-01).
+     */
+    @Transactional
+    fun requireEditableRecording(actor: Actor, recordingId: UUID) {
+        val releaseId = releases.findRecordingRelease(recordingId) ?: run {
+            audit.denied(actor.accountId, Permission.EDIT_CATALOGUE.name, "RECORDING", recordingId.toString())
+            throw ForbiddenException()
+        }
+        val release = loadForEdit(actor, releaseId)
+        if (release.status != ReleaseStatus.DRAFT) throw DomainException(ErrorCode.CONFLICT, "Audio can only be replaced while the release is a draft")
+    }
+
+    /** Authorizes replacing a release's cover artwork: catalogue editor on the artist, release still a draft. */
+    @Transactional
+    fun requireEditableRelease(actor: Actor, releaseId: UUID) {
+        val release = loadForEdit(actor, releaseId)
+        if (release.status != ReleaseStatus.DRAFT) throw DomainException(ErrorCode.CONFLICT, "Artwork can only be replaced while the release is a draft")
+    }
+
+    /**
+     * Called by the media pipeline for cover artwork. A VALIDATED outcome carries the rendition path; PENDING and
+     * FAILED keep any previously validated path so a failed replacement never removes working artwork.
+     */
+    @Transactional
+    fun recordArtworkOutcome(releaseId: UUID, status: ArtworkStatus, path: String?) {
+        require(status != ArtworkStatus.VALIDATED || path != null) { "validated artwork requires a path" }
+        releases.load(releaseId, forUpdate = true)
+        releases.updateArtwork(releaseId, status, path)
+        audit.succeeded(null, "ARTWORK_$status", "RELEASE", releaseId.toString())
+    }
+
+    /**
+     * Called by the media pipeline: PENDING when new audio is accepted for processing, then VALIDATED or FAILED.
+     * Not exposed to clients.
+     */
     @Transactional
     fun recordMediaOutcome(recordingId: UUID, status: MediaStatus, durationMs: Int?) {
-        require(status != MediaStatus.PENDING) { "media outcome must be terminal" }
         require(status != MediaStatus.VALIDATED || (durationMs != null && durationMs > 0)) { "validated media requires a duration" }
         val releaseId = releases.findRecordingRelease(recordingId) ?: throw NotFoundException("Recording")
         releases.load(releaseId, forUpdate = true)
