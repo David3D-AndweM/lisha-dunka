@@ -59,6 +59,8 @@ class SecurityConfig {
                 authorize(HttpMethod.GET, "/api/v1/artists/*", permitAll)
                 authorize(HttpMethod.GET, "/api/v1/releases/*", permitAll)
                 authorize(HttpMethod.GET, "/api/v1/events/*", permitAll)
+                // Payment providers authenticate with signed payloads, verified in PaymentWebhookService.
+                authorize(HttpMethod.POST, "/api/v1/webhooks/*", permitAll)
                 authorize("/api/**", authenticated)
                 authorize(anyRequest, denyAll)
             }

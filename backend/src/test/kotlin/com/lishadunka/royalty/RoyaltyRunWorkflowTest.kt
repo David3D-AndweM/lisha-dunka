@@ -100,8 +100,10 @@ class RoyaltyRunWorkflowTest : IntegrationTest() {
         return version
     }
 
-    private fun request(day: LocalDate, policy: String, net: Long, ref: String = "recon-$day") =
-        RunRequest("ZM", zmw, day, day, policy, net, ref)
+    @Autowired lateinit var revenueFixtures: com.lishadunka.support.RevenueFixtures
+
+    /** Funds a run from a real reconciled revenue close for [day]. */
+    private fun request(day: LocalDate, policy: String, net: Long) = RunRequest(policy, revenueFixtures.closedRevenue(day, net).id)
 
     private fun payable(partyId: UUID) = ledger.balance(
         ledger.openOrGet("ARTIST_PAYABLE:$partyId:ZMW", "probe", com.lishadunka.finance.AccountType.LIABILITY, zmw).id,
@@ -181,8 +183,12 @@ class RoyaltyRunWorkflowTest : IntegrationTest() {
         val first = royalty.approve(controller, royalty.calculate(operator, request(day, policy, 100_000)).id, "initial close")
         assertEquals(Money(35_000, zmw), payable(catalogue.artistParty))
 
-        val correction = royalty.calculate(operator, request(day, policy, 120_000, "recon-$day-restated"))
+        // Late revenue for the same day: the close is restated as version 2 (net 120,000) and v1 can no longer fund runs.
+        val firstClose = jdbc.sql("select revenue_close_id from royalty.calculation_runs where id = :id").param("id", first.id).query(UUID::class.java).single()
+        val correction = royalty.calculate(operator, request(day, policy, 20_000))
         assertEquals(first.id, correction.supersedesRunId)
+        assertEquals(120_000, correction.netRevenueMinor)
+        assertEquals(ErrorCode.CONFLICT, assertFailsWith<DomainException> { royalty.calculate(operator, RunRequest(policy, firstClose)) }.code)
         royalty.approve(controller, correction.id, "late settlement report restated revenue")
 
         assertEquals(RunStatus.SUPERSEDED, jdbc.sql("select status from royalty.calculation_runs where id = :id").param("id", first.id).query(String::class.java).single().let(RunStatus::valueOf))
@@ -243,6 +249,7 @@ class RoyaltyRunWorkflowTest : IntegrationTest() {
             ErrorCode.POLICY_NOT_APPROVED,
             assertFailsWith<DomainException> { royalty.calculate(operator, request(LocalDate.of(2024, 3, 6), "no-such-policy", 1)) }.code,
         )
-        assertFailsWith<IllegalArgumentException> { royalty.calculate(operator, request(LocalDate.now(ZoneOffset.UTC), royaltyPolicy("0.5"), 1)) }
+        // Today's revenue cannot be closed, so no run can be funded for an open period.
+        assertFailsWith<IllegalArgumentException> { request(LocalDate.now(ZoneOffset.UTC), royaltyPolicy("0.5"), 1) }
     }
 }

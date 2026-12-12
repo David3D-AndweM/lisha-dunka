@@ -18,3 +18,11 @@ lisha:
     expiry-sweep-interval-ms: 3600000
   integrity:
     evaluation-sweep-interval-ms: 3600000
+  payments:
+    destination-key: dGVzdC1vbmx5LWRlc3RpbmF0aW9uLWtleS0zMmJ5dGU=
+    reconcile-interval-ms: 3600000
+    payout-minimums:
+      ZMW: 5000
+    sandbox:
+      enabled: true
+      webhook-secret: test-only-sandbox-webhook-secret-0123456789

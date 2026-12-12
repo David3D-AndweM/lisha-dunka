@@ -44,17 +44,17 @@ class RoyaltyRunRepository(private val jdbc: JdbcClient) {
             .query { rs, _ -> RoyaltyPolicy(rs.getString(1), rs.getBigDecimal(2)) }
             .optional().orElse(null)
 
-    fun insertRun(runId: UUID, input: CalculationInput, revenueReference: String, result: CalculationResult, supersedes: UUID?, calculatedBy: UUID) {
+    fun insertRun(runId: UUID, input: CalculationInput, revenueReference: String, revenueCloseId: UUID, result: CalculationResult, supersedes: UUID?, calculatedBy: UUID) {
         jdbc.sql(
             """
             insert into royalty.calculation_runs (id, pool_id, territory, currency, period_start, period_end, policy_version, net_revenue_minor,
-                revenue_reference, pool_minor, residual_minor, checksum, status, supersedes_run_id, calculated_by)
-            values (:id, :pool, :territory, :currency, :start, :end, :policy, :net, :ref, :poolMinor, :residual, :checksum, 'CALCULATED', :supersedes, :by)
+                revenue_reference, revenue_close_id, pool_minor, residual_minor, checksum, status, supersedes_run_id, calculated_by)
+            values (:id, :pool, :territory, :currency, :start, :end, :policy, :net, :ref, :closeId, :poolMinor, :residual, :checksum, 'CALCULATED', :supersedes, :by)
             """,
         )
             .param("id", runId).param("pool", input.pool.poolId).param("territory", input.pool.territory)
             .param("currency", input.pool.currency.code).param("start", input.pool.periodStart).param("end", input.pool.periodEnd)
-            .param("policy", input.policy.version).param("net", input.netEligibleRevenueMinor).param("ref", revenueReference)
+            .param("policy", input.policy.version).param("net", input.netEligibleRevenueMinor).param("ref", revenueReference).param("closeId", revenueCloseId)
             .param("poolMinor", result.poolMinor).param("residual", result.residualMinor).param("checksum", result.checksum)
             .param("supersedes", supersedes).param("by", calculatedBy)
             .update()

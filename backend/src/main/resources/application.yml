@@ -11,7 +11,7 @@ spring:
     enabled: true
     locations: classpath:db/migration
     # Each module owns a schema; Flyway manages all of them (history table lives in "platform").
-    schemas: platform,identity,finance,catalogue,playback,stream_integrity,monetization,ticketing,rights,royalty,media
+    schemas: platform,identity,finance,catalogue,playback,stream_integrity,monetization,ticketing,rights,royalty,media,payments
     default-schema: platform
     clean-disabled: true
   security:
@@ -89,6 +89,17 @@ lisha:
       ffprobe-path: ${LISHA_FFPROBE_PATH:ffprobe}
       process-timeout: PT20M
       max-duration: PT60M
+  payments:
+    # Required: base64 AES-256 key for payout destinations, from the secret manager.
+    destination-key: ${LISHA_PAYMENTS_DESTINATION_KEY}
+    webhook-tolerance: PT5M
+    recheck-after: PT2M
+    reconcile-interval-ms: 60000
+    # Minimum payout per currency in minor units (BP-08). Empty = payouts disabled until finance approves values.
+    payout-minimums: {}
+    sandbox:
+      enabled: ${LISHA_PAYMENTS_SANDBOX_ENABLED:false}
+      webhook-secret: ${LISHA_PAYMENTS_SANDBOX_WEBHOOK_SECRET:}
   ticketing:
     reservation-ttl: PT10M
     expiry-sweep-interval-ms: 30000

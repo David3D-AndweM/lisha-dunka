@@ -23,3 +23,8 @@ lisha:
       mode: ${LISHA_MALWARE_SCANNER:disabled-unsafe}
     worker:
       enabled: ${LISHA_MEDIA_WORKER_ENABLED:true}
+  payments:
+    destination-key: ${LISHA_PAYMENTS_DESTINATION_KEY:bG9jYWwtZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZCE=}
+    sandbox:
+      enabled: true
+      webhook-secret: local-dev-only-sandbox-webhook-secret-123

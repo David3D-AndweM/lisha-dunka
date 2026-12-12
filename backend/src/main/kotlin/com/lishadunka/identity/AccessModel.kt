@@ -29,6 +29,10 @@ enum class Permission {
     MANAGE_STREAM_POLICY,
     CALCULATE_ROYALTIES,
     APPROVE_ROYALTIES,
+    MANAGE_PRICING,
+    CLOSE_REVENUE,
+    MANAGE_PAYOUTS,
+    APPROVE_PAYOUTS,
 }
 
 /**
@@ -43,9 +47,9 @@ enum class Role(val resourceType: ResourceType, val permissions: Set<Permission>
     ORGANIZER_STAFF(ResourceType.ORGANIZER, setOf(Permission.CHECK_IN_TICKETS)),
     CONTENT_REVIEWER(ResourceType.PLATFORM, setOf(Permission.REVIEW_CATALOGUE)),
     RIGHTS_REVIEWER(ResourceType.PLATFORM, setOf(Permission.APPROVE_RIGHTS)),
-    FINANCE_OPERATOR(ResourceType.PLATFORM, setOf(Permission.POST_JOURNAL, Permission.CALCULATE_ROYALTIES)),
+    FINANCE_OPERATOR(ResourceType.PLATFORM, setOf(Permission.POST_JOURNAL, Permission.CALCULATE_ROYALTIES, Permission.MANAGE_PAYOUTS)),
     /** Approves royalty policies and finalizes runs; the database also forbids approving one's own run. */
-    FINANCE_CONTROLLER(ResourceType.PLATFORM, setOf(Permission.APPROVE_ROYALTIES)),
+    FINANCE_CONTROLLER(ResourceType.PLATFORM, setOf(Permission.APPROVE_ROYALTIES, Permission.MANAGE_PRICING, Permission.CLOSE_REVENUE, Permission.APPROVE_PAYOUTS)),
     INTEGRITY_OWNER(ResourceType.PLATFORM, setOf(Permission.MANAGE_STREAM_POLICY)),
     PLATFORM_ADMIN(ResourceType.PLATFORM, setOf(Permission.MANAGE_MEMBERS)),
 }

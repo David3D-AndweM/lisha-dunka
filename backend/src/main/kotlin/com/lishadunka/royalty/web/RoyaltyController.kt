@@ -5,11 +5,9 @@ import com.lishadunka.royalty.RoyaltyRun
 import com.lishadunka.royalty.RoyaltyRunRepository
 import com.lishadunka.royalty.RoyaltyRunService
 import com.lishadunka.royalty.RunRequest
-import com.lishadunka.shared.CurrencyCode
 import jakarta.validation.Valid
 import jakarta.validation.constraints.DecimalMax
 import jakarta.validation.constraints.DecimalMin
-import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Pattern
 import jakarta.validation.constraints.Size
@@ -22,7 +20,6 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import java.math.BigDecimal
-import java.time.LocalDate
 import java.util.UUID
 
 data class ApprovePolicyRequest(
@@ -30,15 +27,7 @@ data class ApprovePolicyRequest(
     @field:DecimalMin("0") @field:DecimalMax("1") val allocationRate: BigDecimal,
 )
 
-data class CalculateRunRequest(
-    @field:Pattern(regexp = "^[A-Z]{2}$") val territory: String,
-    @field:Pattern(regexp = "^[A-Z]{3}$") val currency: String,
-    val periodStart: LocalDate,
-    val periodEnd: LocalDate,
-    @field:NotBlank val policyVersion: String,
-    @field:Min(0) val netRevenueMinor: Long,
-    @field:NotBlank @field:Size(max = 200) val revenueReference: String,
-)
+data class CalculateRunRequest(@field:NotBlank val policyVersion: String, val revenueCloseId: UUID)
 
 data class DecisionRequest(@field:NotBlank @field:Size(max = 1000) val reason: String)
 
@@ -56,10 +45,8 @@ class RoyaltyController(private val royalty: RoyaltyRunService) {
 
     @PostMapping("/royalty-runs")
     @ResponseStatus(HttpStatus.CREATED)
-    fun calculate(actor: Actor, @Valid @RequestBody body: CalculateRunRequest): RoyaltyRun = royalty.calculate(
-        actor,
-        RunRequest(body.territory, CurrencyCode.of(body.currency), body.periodStart, body.periodEnd, body.policyVersion, body.netRevenueMinor, body.revenueReference),
-    )
+    fun calculate(actor: Actor, @Valid @RequestBody body: CalculateRunRequest): RoyaltyRun =
+        royalty.calculate(actor, RunRequest(body.policyVersion, body.revenueCloseId))
 
     @GetMapping("/royalty-runs/{runId}")
     fun view(actor: Actor, @PathVariable runId: UUID): RunResponse = royalty.view(actor, runId).let { (run, ok) -> RunResponse(run, ok) }

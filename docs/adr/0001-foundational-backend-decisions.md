@@ -60,6 +60,16 @@ for authorization, rights, inventory and money. These choices are expensive to r
     worker runs read-only on an internal-only network with tmpfs scratch and resource limits, and holds a
     throwaway grant secret rather than the real one.
 
+13. **Revenue reconciliation (added 2026-12-12).** Money movements are append-only revenue entries keyed by
+    (provider, reference, kind), each with a balanced journal through PAYMENT_CLEARING, REVENUE and TAX_PAYABLE.
+    Provider settlement reports are matched line by line (MATCHED, AMOUNT_MISMATCH, UNKNOWN_REFERENCE,
+    DUPLICATE); matched lines move clearing to BANK net of PAYMENT_FEES. A revenue close for territory ×
+    currency × UTC period is refused while any entry is unmatched and freezes gross, tax, refunds, chargebacks,
+    fees and net (baseline deductions, subject to D-03) with a checksum; restatements are new versions. Royalty
+    runs are funded only by the latest close version, replacing finance-typed revenue figures. Entries belong
+    to the period in which money moved (refunds reduce the period they occur in). Subscription captures grant
+    entitlements; reversals end them.
+
 ## Consequences
 
 - Moving a module to its own service later is a schema move plus replacing in-process calls with an API or events.

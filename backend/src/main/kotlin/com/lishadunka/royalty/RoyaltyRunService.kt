@@ -6,10 +6,10 @@ import com.lishadunka.identity.AuditLog
 import com.lishadunka.identity.AuthorizationService
 import com.lishadunka.identity.Permission
 import com.lishadunka.identity.ResourceRef
+import com.lishadunka.monetization.RevenueCloseService
 import com.lishadunka.rights.RecordingRights
 import com.lishadunka.rights.RightsService
 import com.lishadunka.rights.RightsSnapshotStatus
-import com.lishadunka.shared.CurrencyCode
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
 import com.lishadunka.streamintegrity.StreamIntegrityService
@@ -21,17 +21,11 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.UUID
 
-data class RunRequest(
-    val territory: String,
-    val currency: CurrencyCode,
-    val periodStart: LocalDate,
-    val periodEnd: LocalDate,
-    val policyVersion: String,
-    /** Collected and reconciled revenue for this pool, net of approved deductions (BP-05). */
-    val netRevenueMinor: Long,
-    /** Reference to the finance reconciliation that produced [netRevenueMinor]. */
-    val revenueReference: String,
-)
+/**
+ * A run is funded by a revenue close (BP-05): the close fixes territory, currency, period and net revenue,
+ * so a run can never be calculated against figures that did not come from reconciled revenue.
+ */
+data class RunRequest(val policyVersion: String, val revenueCloseId: UUID)
 
 /**
  * Royalty run lifecycle (TDS §10.2 calculation pipeline, §21.3 separation of duties):
@@ -41,7 +35,7 @@ data class RunRequest(
  *             supersede and reverse any previous finalized run for the pool -> FINALIZED
  *   reject    (finance controller) -> REJECTED
  *
- * Periods are calendar dates in UTC. Revenue figures are inputs from finance reconciliation, not computed here.
+ * Periods are calendar dates in UTC. Revenue comes from the latest version of a monetization revenue close.
  */
 @Service
 class RoyaltyRunService(
@@ -49,6 +43,7 @@ class RoyaltyRunService(
     private val usage: StreamIntegrityService,
     private val rights: RightsService,
     private val ledger: LedgerService,
+    private val revenueCloses: RevenueCloseService,
     private val authorization: AuthorizationService,
     private val audit: AuditLog,
     private val clock: Clock,
@@ -66,17 +61,18 @@ class RoyaltyRunService(
     @Transactional
     fun calculate(actor: Actor, request: RunRequest): RoyaltyRun {
         authorization.require(actor, Permission.CALCULATE_ROYALTIES, ResourceRef.PLATFORM)
-        require(request.revenueReference.isNotBlank() && request.revenueReference.length <= 200) { "revenueReference is required" }
-        require(request.periodEnd.isBefore(LocalDate.now(clock.withZone(ZoneOffset.UTC)))) { "a period can only be calculated after it has ended" }
+        val close = revenueCloses.find(request.revenueCloseId)
+        if (!revenueCloses.isLatest(close)) throw DomainException(ErrorCode.CONFLICT, "Revenue close v${close.version} has been superseded; use the latest version")
+        require(close.periodEnd.isBefore(LocalDate.now(clock.withZone(ZoneOffset.UTC)))) { "a period can only be calculated after it has ended" }
         val policy = runs.policy(request.policyVersion)
             ?: throw DomainException(ErrorCode.POLICY_NOT_APPROVED, "Royalty policy ${request.policyVersion} is not approved")
 
         val pool = PoolDefinition(
-            poolId = "${request.territory}:${request.currency}:${request.periodStart}:${request.periodEnd}",
-            territory = request.territory,
-            currency = request.currency,
-            periodStart = request.periodStart,
-            periodEnd = request.periodEnd,
+            poolId = "${close.territory}:${close.currency}:${close.periodStart}:${close.periodEnd}",
+            territory = close.territory,
+            currency = close.currency,
+            periodStart = close.periodStart,
+            periodEnd = close.periodEnd,
         )
         val streams = usage.qualifiedUsage(
             pool.territory,
@@ -86,14 +82,14 @@ class RoyaltyRunService(
         val input = CalculationInput(
             pool = pool,
             policy = policy,
-            netEligibleRevenueMinor = request.netRevenueMinor,
+            netEligibleRevenueMinor = close.netMinor,
             usages = streams.map { (recordingId, count) -> RecordingUsage(recordingId, count) },
             rights = rights.snapshotsFor(streams.keys).mapNotNull(::toCalculatorRights),
         )
         val result = StreamshareCalculator.calculate(input)
         val runId = UUID.randomUUID()
         val supersedes = runs.finalizedForPool(pool.poolId)?.id
-        runs.insertRun(runId, input, request.revenueReference.trim(), result, supersedes, actor.accountId)
+        runs.insertRun(runId, input, "revenue-close:${close.id}:v${close.version}", close.id, result, supersedes, actor.accountId)
         audit.succeeded(actor.accountId, "CALCULATE_ROYALTY_RUN", "ROYALTY_RUN", runId.toString(), "pool ${pool.poolId} checksum ${result.checksum}")
         return runs.load(runId)
     }
