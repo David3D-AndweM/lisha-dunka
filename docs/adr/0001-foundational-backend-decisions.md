@@ -70,6 +70,18 @@ for authorization, rights, inventory and money. These choices are expensive to r
     to the period in which money moved (refunds reduce the period they occur in). Subscription captures grant
     entitlements; reversals end them.
 
+14. **Payments (added 2026-12-12).** A provider-neutral `PaymentProvider` port (collect, payout, status, webhook
+    verification). Our collection/payout id is the provider reference, so retries cannot duplicate money. All
+    provider calls happen outside database transactions; one locked transition function per flow is shared by
+    webhooks and the reconciler. Timeouts are UNKNOWN and resolved by status query, never resubmitted. Webhooks:
+    signature, timestamp window, event-id inbox in the same transaction as the state change; adapters for
+    unsigned callbacks set `requiresStatusConfirmation` so the core confirms by query. Amount mismatches are held
+    for review and grant nothing. Payout destinations are AES-256-GCM encrypted; payee, reviewer and approver
+    must differ (code and DB constraints); funds move payable → PAYOUT_CLEARING on approval, → BANK on
+    settlement, and back on failure via ledger reversal. A deterministic sandbox provider (opt-in, loudly logged)
+    exercises every failure mode in tests. Real adapters wait for D-05 rather than being written against
+    unverified API assumptions.
+
 ## Consequences
 
 - Moving a module to its own service later is a schema move plus replacing in-process calls with an API or events.

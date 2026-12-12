@@ -5,7 +5,7 @@ Maps the TDS invariants (§21.2) and evidence matrix (§21.4) to enforcing code 
 release gates still needs a reviewer, a policy version and a retained report (TDS §21.4); a passing
 test is necessary, not sufficient.
 
-Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork, worker isolation and revenue reconciliation.
+Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork, worker isolation, revenue reconciliation and provider-neutral payments.
 
 ## Invariants
 
@@ -19,7 +19,7 @@ Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Righ
 | INV-06 Policy reproducibility | Append-only stream and royalty policies; frozen run inputs/outputs; checksum re-verified before finalization | `RoyaltyRunWorkflowTest`, `PlaybackAndEvidenceTest` | Enforced |
 | INV-07 Pool conservation | `StreamshareCalculator` (exact integer apportionment + runtime check) | `StreamshareCalculatorTest` (300 randomized pools) | Enforced |
 | INV-08 Ledger integrity | `V2__finance_ledger.sql` triggers/constraints + `LedgerService` | `LedgerIntegrityTest` | Enforced at DB level |
-| INV-09 Provider idempotency | `monetization/RevenueService` (unique provider reference per kind; same content returns the entry, different content is rejected), settlement report uniqueness | `RevenueReconciliationTest` | Enforced for revenue intake; webhook signature/replay checks arrive with the provider adapters |
+| INV-09 Provider idempotency | Our id is the provider reference; webhook inbox de-duplicates by event id; signature + timestamp window; timeouts become UNKNOWN and are resolved by status query, never resubmitted (`payments/*`) | `CheckoutAndWebhookTest`, `PayoutTest`, `RevenueReconciliationTest` | Enforced against the sandbox; each real adapter must pass the same suite |
 | INV-10 Inventory safety | Conditional UPDATE + `ck_inventory_bounds` + exactly-once expiry | `TicketInventoryTest` (60 concurrent buyers / 10 seats) | Enforced |
 | INV-11 Audit completeness | `identity/AuditLog` (same-tx success, independent-tx denial), append-only table | `CatalogueAuthorizationTest` | Enforced for implemented actions |
 | INV-12 Recovery evidence | — | — | **Not built** (operational) |
@@ -36,20 +36,24 @@ Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Righ
 | EV-06 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (tampered inputs block finalization) | Independent finance review of a synthetic period |
 | EV-07 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (disputed rights held, posted to ROYALTY_HELD) | Fraud-review holds; hold release workflow |
 | EV-08 | `LedgerIntegrityTest` | Chart of accounts approval |
-| EV-09 | `RevenueReconciliationTest` (duplicate delivery, duplicate settlement line, re-imported report) | Signed webhook fixtures and timeout-then-query for real providers |
+| EV-09 | `CheckoutAndWebhookTest`, `PayoutTest` (duplicate/forged/stale webhooks, timeout-after-accept, timeout-before-arrival, amount mismatch, provider rejection with ledger reversal) | Same scenarios against each real provider's sandbox once D-05 selects them |
 | EV-10 | `TicketInventoryTest` | Payment provider simulation; event-day procedure |
 | EV-11, EV-12, EV-14 | — | Operational exercises |
-| EV-13 | `CatalogueAuthorizationTest` (MFA), `RoyaltyRunWorkflowTest` (calculator ≠ approver, also a DB constraint; proposer ≠ rights reviewer) | Dual control for payouts |
+| EV-13 | `CatalogueAuthorizationTest` (MFA), `RoyaltyRunWorkflowTest` (calculator ≠ approver), `PayoutTest` (payee ≠ reviewer ≠ approver, also DB constraints) | Reviewer sign-off |
 
 ## Deliberately not built yet (next increments, in dependency order)
 
-1. **Payment provider adapters and payouts (INV-09)**: signed webhook intake feeding `RevenueService`, checkout for plans, beneficiary verification, payout batches with dual control, and timeout-then-query handling; Zambia rails chosen per D-05.
+1. **Real payment adapters (D-05)**: one adapter per selected provider implementing `PaymentProvider`, each passing the checkout/payout scenario suite against the provider's own sandbox; adapter HTTP timeouts must stay below `lisha.payments.recheck-after`.
 2. **Hold release workflow**: when a dispute resolves, move ROYALTY_HELD to payees through a reviewed journal.
 3. **Transactional outbox**: Spring Modulith event publication registry for `ReleasePublished`, `RoyaltyRunFinalized`, and similar events.
 4. **Listener library, search, charts, awards (M4)**.
 5. **Clients**: Next.js web/artist portal and Flutter app, generated from the OpenAPI contract.
 
 ## Open policy decisions this code intentionally does not choose
+
+- **Tax on subscriptions:** checkout records captures with zero tax because the tax treatment of plan prices (e.g. VAT-inclusive pricing) is not yet decided. Finance must decide before live sales; the revenue model already carries tax.
+- **Payout minimums:** `lisha.payments.payout-minimums` is empty by default, so payouts are disabled until finance approves per-currency values.
+
 
 Royalty allocation rate, stream qualification threshold, free-tier quality, payment providers, hosting region,
 reservation TTL, and MFA provider configuration are all external configuration or approved policy rows
