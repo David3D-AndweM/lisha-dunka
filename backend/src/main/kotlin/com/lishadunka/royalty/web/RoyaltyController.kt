@@ -1,6 +1,8 @@
 package com.lishadunka.royalty.web
 
 import com.lishadunka.identity.Actor
+import com.lishadunka.royalty.HoldRelease
+import com.lishadunka.royalty.HoldReleaseService
 import com.lishadunka.royalty.RoyaltyRun
 import com.lishadunka.royalty.RoyaltyRunRepository
 import com.lishadunka.royalty.RoyaltyRunService
@@ -37,7 +39,7 @@ data class StatementResponse(val lines: List<RoyaltyRunRepository.StatementLine>
 
 @RestController
 @RequestMapping("/api/v1")
-class RoyaltyController(private val royalty: RoyaltyRunService) {
+class RoyaltyController(private val royalty: RoyaltyRunService, private val holdReleases: HoldReleaseService) {
 
     @PostMapping("/royalty-policies")
     @ResponseStatus(HttpStatus.CREATED)
@@ -56,6 +58,19 @@ class RoyaltyController(private val royalty: RoyaltyRunService) {
 
     @PostMapping("/royalty-runs/{runId}/reject")
     fun reject(actor: Actor, @PathVariable runId: UUID, @Valid @RequestBody body: DecisionRequest): RoyaltyRun = royalty.reject(actor, runId, body.reason)
+
+    @PostMapping("/royalty-runs/{runId}/holds/{recordingId}/releases")
+    @ResponseStatus(HttpStatus.CREATED)
+    fun proposeRelease(actor: Actor, @PathVariable runId: UUID, @PathVariable recordingId: UUID): HoldRelease =
+        holdReleases.propose(actor, runId, recordingId)
+
+    @PostMapping("/hold-releases/{releaseId}/approve")
+    fun approveRelease(actor: Actor, @PathVariable releaseId: UUID, @Valid @RequestBody body: DecisionRequest): HoldRelease =
+        holdReleases.decide(actor, releaseId, approve = true, reason = body.reason)
+
+    @PostMapping("/hold-releases/{releaseId}/reject")
+    fun rejectRelease(actor: Actor, @PathVariable releaseId: UUID, @Valid @RequestBody body: DecisionRequest): HoldRelease =
+        holdReleases.decide(actor, releaseId, approve = false, reason = body.reason)
 
     /** Payee view: finalized lines only, scoped to parties linked to the caller (TDS §7.2). */
     @GetMapping("/me/royalty-statements")

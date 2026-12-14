@@ -1,0 +1,43 @@
+Manifest-Version: 1.0
+Created-By: Maven Jar Plugin 3.2.0
+Build-Jdk-Spec: 17
+Specification-Title: bucket4j_jdk17-postgresql
+Specification-Version: 8.23
+Implementation-Title: bucket4j_jdk17-postgresql
+Implementation-Version: 8.23.0
+Automatic-Module-Name: io.github.bucket4j.postgresql
+Bundle-Description: bucket4j - is a java implementation of token bucket 
+ algorithm for rate limiting
+Bundle-Developers: vladimir-bukhtoyarov;email="jsecoder@mail.ru";name="V
+ ladimir Bukhtoyarov";organization=Vkontakte;organizationUrl="https://vk
+ .com/";roles="Software developer",MaxBartkov;email="maxgalayoutop@gmail
+ .com";name="Maxim Bartkov";organization="Jaja finance";organizationUrl=
+ "https://jaja.co.uk";roles="Java Technical Leader"
+Bundle-DocURL: http://github.com/bucket4j/bucket4j/bucket4j_jdk17-postgr
+ esql
+Bundle-License: "The Apache Software License, Version 2.0";link="http://
+ www.apache.org/licenses/LICENSE-2.0"
+Bundle-ManifestVersion: 2
+Bundle-Name: bucket4j_jdk17-postgresql
+Bundle-SCM: url="http://github.com/bucket4j/bucket4j/bucket4j_jdk17-post
+ gresql",connection="scm:git:git@github.com:bucket4j/bucket4j/bucket4j_j
+ dk17-postgresql",developer-connection="scm:git:git@github.com:bucket4j/
+ bucket4j.git/bucket4j_jdk17-postgresql",tag=HEAD
+Bundle-SymbolicName: com.bucket4j.postgresql
+Bundle-Vendor: Vladimir Bukhtoyarov
+Bundle-Version: 8.23.0
+Export-Package: io.github.bucket4j.postgresql;version="8.23.0";uses:="io
+ .github.bucket4j.distributed.jdbc,io.github.bucket4j.distributed.proxy,
+ io.github.bucket4j.distributed.proxy.generic.pessimistic_locking,io.git
+ hub.bucket4j.distributed.proxy.generic.select_for_update,javax.sql"
+Import-Package: io.github.bucket4j;version="[8.23,9)",io.github.bucket4j
+ .distributed;version="[8.23,9)",io.github.bucket4j.distributed.jdbc;ver
+ sion="[8.23,9)",io.github.bucket4j.distributed.proxy;version="[8.23,9)"
+ ,io.github.bucket4j.distributed.proxy.generic.pessimistic_locking;versi
+ on="[8.23,9)",io.github.bucket4j.distributed.proxy.generic.select_for_u
+ pdate;version="[8.23,9)",io.github.bucket4j.distributed.remote;version=
+ "[8.23,9)",java.lang,java.lang.invoke,java.sql,java.text,java.util,java
+ .util.function,java.util.stream,javax.sql
+Require-Capability: osgi.ee;filter:="(&(osgi.ee=JavaSE)(version=17))"
+VERSION-FOR-REVAPI-COMPARISION: 4.10.0
+

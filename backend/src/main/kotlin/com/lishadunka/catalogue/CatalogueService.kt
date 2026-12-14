@@ -6,11 +6,13 @@ import com.lishadunka.identity.AuthorizationService
 import com.lishadunka.identity.GrantService
 import com.lishadunka.identity.Permission
 import com.lishadunka.identity.ResourceRef
+import com.lishadunka.identity.ResourceType
 import com.lishadunka.identity.Role
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
 import com.lishadunka.shared.ForbiddenException
 import com.lishadunka.shared.NotFoundException
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
@@ -37,6 +39,7 @@ class CatalogueService(
     private val authorization: AuthorizationService,
     private val grants: GrantService,
     private val audit: AuditLog,
+    private val events: ApplicationEventPublisher,
 ) {
 
     @Transactional
@@ -161,7 +164,7 @@ class CatalogueService(
         if (release.status == ReleaseStatus.PUBLISHED) return release
         val failures = release.publicationGateFailures()
         if (failures.isNotEmpty()) throw gatesFailed(failures)
-        return transition(actor, release, ReleaseStatus.PUBLISHED, null)
+        return transition(actor, release, ReleaseStatus.PUBLISHED, null).also { events.publishEvent(ReleasePublished(releaseId)) }
     }
 
     @Transactional
@@ -176,7 +179,28 @@ class CatalogueService(
         require(reason.isNotBlank()) { "a reason is required" }
         authorization.require(actor, Permission.REVIEW_CATALOGUE, ResourceRef.PLATFORM)
         return transition(actor, releases.load(releaseId, forUpdate = true), ReleaseStatus.TAKEN_DOWN, reason)
+            .also { events.publishEvent(ReleaseWithdrawn(releaseId)) }
     }
+
+    /** Current state of a release for projections, or null if it does not exist. Not an authorization-checked view. */
+    fun releaseState(releaseId: UUID): Release? = releases.find(releaseId)
+
+    /** Identifiers of every currently published release, for rebuilding projections. */
+    fun publishedReleaseIds(): List<UUID> = releases.publishedReleaseIds()
+
+    /** Listener-facing metadata for up to [MAX_RECORDING_LOOKUP] recordings; unpublished ones are simply absent. */
+    fun recordingSummaries(recordingIds: Collection<UUID>): List<RecordingSummary> {
+        require(recordingIds.size <= MAX_RECORDING_LOOKUP) { "at most $MAX_RECORDING_LOOKUP ids per request" }
+        val order = recordingIds.withIndex().associate { it.value to it.index }
+        return releases.publishedRecordingSummaries(recordingIds.toSet()).sortedBy { order[it.id] }
+    }
+
+    /** The subset of [recordingIds] that currently belong to published releases (one query). */
+    fun publishedRecordings(recordingIds: Collection<UUID>): Set<UUID> = releases.publishedRecordings(recordingIds)
+
+    /** True if the recording belongs to a currently published release (any territory). */
+    fun isPublishedRecording(recordingId: UUID): Boolean =
+        releases.findRecordingRelease(recordingId)?.let { releases.find(it)?.status == ReleaseStatus.PUBLISHED } ?: false
 
     fun publicRelease(releaseId: UUID): Release {
         val release = releases.load(releaseId)
@@ -191,6 +215,44 @@ class CatalogueService(
         if (!isEditor) authorization.require(actor, Permission.REVIEW_CATALOGUE, ResourceRef.PLATFORM)
         return release ?: throw NotFoundException("Release")
     }
+
+    /** Editor view with the open submission gates and the latest reviewer note; same authorization as [releaseForEditor]. */
+    fun draftView(actor: Actor, releaseId: UUID): ReleaseDraftView {
+        val release = releaseForEditor(actor, releaseId)
+        return ReleaseDraftView(release, release.submissionGateFailures(), releases.latestReviewNote(releaseId))
+    }
+
+    /** Artists the actor holds an active grant on, with the capabilities those grants confer. */
+    fun myArtists(actor: Actor): List<ArtistMembership> {
+        val grants = authorization.activeGrantsOn(actor.accountId, ResourceType.ARTIST)
+        val names = releases.artistNames(grants.keys)
+        return grants.mapNotNull { (artistId, roles) ->
+            val name = names[artistId] ?: return@mapNotNull null
+            val permissions = roles.flatMap { it.permissions }.toSet()
+            ArtistMembership(
+                artistId, name, roles.sortedBy { it.ordinal },
+                canEditCatalogue = Permission.EDIT_CATALOGUE in permissions,
+                canViewEarnings = Permission.VIEW_EARNINGS in permissions,
+                canManageMembers = Permission.MANAGE_MEMBERS in permissions,
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    /**
+     * An artist's whole catalogue (every lifecycle state) for its editors and platform reviewers. An unknown artist
+     * and someone else's artist are both FORBIDDEN and audited (INV-01).
+     */
+    fun releasesOfArtist(actor: Actor, artistId: UUID, after: UUID?, limit: Int): ReleasePage {
+        require(limit in 1..MAX_RELEASE_PAGE) { "limit must be within 1..$MAX_RELEASE_PAGE" }
+        authorization.requireOnResourceOrPlatform(actor, Permission.EDIT_CATALOGUE, ResourceRef.artist(artistId), Permission.REVIEW_CATALOGUE)
+        val rows = releases.releasesOfArtist(artistId, after, limit + 1)
+        val page = rows.take(limit)
+        return ReleasePage(page, if (rows.size > limit) page.last().id else null)
+    }
+
+    /** REJECTED -> DRAFT, so the artist can address the reviewer's note and resubmit. Editors only. */
+    @Transactional
+    fun reopen(actor: Actor, releaseId: UUID): Release = transition(actor, loadForEdit(actor, releaseId), ReleaseStatus.DRAFT, null)
 
     /** A missing release and another artist's release produce the same FORBIDDEN response (INV-01). */
     private fun loadForEdit(actor: Actor, releaseId: UUID): Release {
@@ -208,5 +270,10 @@ class CatalogueService(
         releases.updateStatus(release.id, release.status, to, actor.accountId, reason)
         audit.succeeded(actor.accountId, "RELEASE_$to", "RELEASE", release.id.toString(), reason)
         return release.copy(status = to)
+    }
+
+    companion object {
+        const val MAX_RECORDING_LOOKUP = 100
+        const val MAX_RELEASE_PAGE = 100
     }
 }

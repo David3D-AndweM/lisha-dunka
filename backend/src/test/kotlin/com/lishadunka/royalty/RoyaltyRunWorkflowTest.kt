@@ -56,12 +56,6 @@ class RoyaltyRunWorkflowTest : IntegrationTest() {
         return user to actor
     }
 
-    private fun ensureStreamPolicy() {
-        if (integrity.policyAt(Instant.parse("2019-06-01T00:00:00Z")) != null) return
-        val (_, owner) = platformUser(Role.INTEGRITY_OWNER)
-        integrity.approvePolicy(owner, QualificationPolicy("royalty-test-stream-policy", 30_000, 2_000), Instant.parse("2019-01-01T00:00:00Z"))
-    }
-
     private data class Catalogue(val artist: TestUser, val artistParty: UUID, val producerParty: UUID, val recordingId: UUID, val snapshotId: UUID)
 
     /** A published track with an approved 70/30 artist/producer split. */
@@ -80,18 +74,11 @@ class RoyaltyRunWorkflowTest : IntegrationTest() {
         return Catalogue(artist, artistParty, producerParty, track.recordingId, snapshotId)
     }
 
-    /** One qualified stream of [recordingId] attributed to [day] in Zambia. */
-    private fun qualifiedStream(recordingId: UUID, day: LocalDate) {
-        ensureStreamPolicy()
-        val listener = actorOf(newUser())
-        jdbc.sql("insert into monetization.entitlements (id, account_id, plan_code, max_quality, valid_from, valid_to, source_ref) values (:id, :a, 'PREMIUM', 'HIGH', now() - interval '1 hour', now() + interval '1 hour', :ref)")
-            .param("id", UUID.randomUUID()).param("a", listener.accountId).param("ref", "test-${UUID.randomUUID()}").update()
-        val grant = playback.start(listener, StartPlayback(recordingId, StreamQuality.STANDARD, null, "ZM", "play-${UUID.randomUUID()}"))
-        integrity.ingest(listener, grant.playbackSessionId, listOf(EvidenceEvent("s", EvidenceKind.START, 0), EvidenceEvent("p", EvidenceKind.PROGRESS, 31_000)))
-        jdbc.sql("update playback.sessions set created_at = :at where id = :id")
-            .param("at", Timestamp.from(day.atTime(12, 0).toInstant(ZoneOffset.UTC))).param("id", grant.playbackSessionId).update()
-        assertTrue(integrity.evaluate(grant.playbackSessionId).qualified)
-    }
+    @Autowired lateinit var streamFixtures: com.lishadunka.support.StreamFixtures
+
+    /** One qualified stream of [recordingId] by a fresh listener, attributed to [day] in Zambia. */
+    private fun qualifiedStream(recordingId: UUID, day: LocalDate) =
+        streamFixtures.qualifiedStream(streamFixtures.entitledListener(actorOf(newUser())), recordingId, day)
 
     private fun royaltyPolicy(rate: String): String {
         val (_, controller) = platformUser(Role.FINANCE_CONTROLLER)
@@ -214,6 +201,214 @@ class RoyaltyRunWorkflowTest : IntegrationTest() {
         val held = jdbc.sql("select reason, amount_minor from royalty.run_holds where run_id = :id").param("id", run.id)
             .query { rs, _ -> rs.getString(1) to rs.getLong(2) }.single()
         assertEquals("RIGHTS_DISPUTED" to 50_000L, held)
+    }
+
+    @Autowired lateinit var holdReleases: HoldReleaseService
+
+    private fun held() = ledger.balance(ledger.openOrGet("ROYALTY_HELD:ZMW", "h", com.lishadunka.finance.AccountType.LIABILITY, zmw).id).amountMinor
+
+    /** Disputed track, one qualified stream on [day], run finalized with everything held. */
+    private fun heldRun(day: LocalDate, net: Long = 100_000): Triple<Catalogue, RoyaltyRun, Pair<Actor, Actor>> {
+        val catalogue = trackWithApprovedRights()
+        val (_, rightsReviewer) = platformUser(Role.RIGHTS_REVIEWER)
+        rights.decide(rightsReviewer, catalogue.snapshotId, RightsSnapshotStatus.DISPUTED, "competing ownership claim")
+        qualifiedStream(catalogue.recordingId, day)
+        val (_, operator) = platformUser(Role.FINANCE_OPERATOR)
+        val (_, controller) = platformUser(Role.FINANCE_CONTROLLER)
+        val run = royalty.approve(controller, royalty.calculate(operator, request(day, royaltyPolicy("0.5"), net)).id, "close with holds")
+        return Triple(catalogue, run, operator to controller)
+    }
+
+    /** The reviewer settles the dispute by approving a fresh 70/30 statement. */
+    private fun resolveDispute(catalogue: Catalogue) {
+        val v2 = rights.propose(actorOf(catalogue.artist), catalogue.recordingId, RightsProposal(setOf("ZM"), LocalDate.of(2019, 1, 1), null,
+            "settlement-agreement.pdf", listOf(SplitShare(catalogue.artistParty, 7_000), SplitShare(catalogue.producerParty, 3_000))))
+        val reviewer = platformUser(Role.RIGHTS_REVIEWER).second
+        rights.decide(reviewer, v2, RightsSnapshotStatus.APPROVED, "dispute settled by signed agreement")
+        rights.decide(reviewer, catalogue.snapshotId, RightsSnapshotStatus.SUPERSEDED, "claim upheld; replaced by the settlement statement")
+    }
+
+    private fun statusOf(snapshotId: UUID) =
+        jdbc.sql("select status from rights.snapshots where id = :id").param("id", snapshotId).query(String::class.java).single()
+
+    @Test
+    fun `approving a new statement leaves an open dispute in place until a reviewer closes it explicitly`() {
+        val (catalogue, run, team) = heldRun(LocalDate.of(2024, 3, 14))
+        val (operator, _) = team
+        val reviewer = platformUser(Role.RIGHTS_REVIEWER).second
+        val v2 = rights.propose(actorOf(catalogue.artist), catalogue.recordingId, RightsProposal(setOf("ZM"), LocalDate.of(2019, 1, 1), null,
+            "new-split-sheet.pdf", listOf(SplitShare(catalogue.artistParty, 7_000), SplitShare(catalogue.producerParty, 3_000))))
+        rights.decide(reviewer, v2, RightsSnapshotStatus.APPROVED, "new split sheet")
+
+        assertEquals("DISPUTED", statusOf(catalogue.snapshotId), "an unrelated approval must not adjudicate someone else's claim")
+        assertEquals("RIGHTS_DISPUTED", assertFailsWith<DomainException> { holdReleases.propose(operator, run.id, catalogue.recordingId) }.details["reason"])
+
+        rights.decide(reviewer, catalogue.snapshotId, RightsSnapshotStatus.SUPERSEDED, "claim upheld; replaced by v2")
+
+        assertEquals("SUPERSEDED", statusOf(catalogue.snapshotId))
+        assertEquals(1, jdbc.sql("select count(*) from platform.audit_events where action = 'RIGHTS_SUPERSEDED' and resource_id = :id")
+            .param("id", catalogue.snapshotId.toString()).query(Int::class.java).single())
+        assertEquals(HoldReleaseStatus.PROPOSED, holdReleases.propose(operator, run.id, catalogue.recordingId).status)
+    }
+
+    @Test
+    fun `a dismissed dispute restores the statement, and only open disputes can be closed`() {
+        val catalogue = trackWithApprovedRights()
+        val reviewer = platformUser(Role.RIGHTS_REVIEWER).second
+        rights.decide(reviewer, catalogue.snapshotId, RightsSnapshotStatus.DISPUTED, "claim received")
+        rights.decide(reviewer, catalogue.snapshotId, RightsSnapshotStatus.APPROVED, "claim dismissed: claimant's contract predates the release")
+        assertEquals("APPROVED", statusOf(catalogue.snapshotId))
+        assertEquals(ErrorCode.CONFLICT, assertFailsWith<DomainException> {
+            rights.decide(reviewer, catalogue.snapshotId, RightsSnapshotStatus.SUPERSEDED, "not disputed")
+        }.code)
+    }
+
+    @Test
+    fun `concurrent approvals of different versions leave exactly one approved statement`() {
+        val catalogue = trackWithApprovedRights()
+        val versions = (1..6).map {
+            rights.propose(actorOf(catalogue.artist), catalogue.recordingId, RightsProposal(setOf("ZM"), LocalDate.of(2019, 1, 1), null,
+                "sheet-$it.pdf", listOf(SplitShare(catalogue.artistParty, 5_000 + it), SplitShare(catalogue.producerParty, 5_000 - it))))
+        }
+        val reviewers = versions.map { platformUser(Role.RIGHTS_REVIEWER).second }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(versions.size)
+        try {
+            val start = java.util.concurrent.CountDownLatch(1)
+            val outcomes = versions.zip(reviewers).map { (v, r) ->
+                pool.submit<Unit> { start.await(); rights.decide(r, v, RightsSnapshotStatus.APPROVED, "approved") }
+            }
+            start.countDown()
+            outcomes.forEach { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+        assertEquals(1, jdbc.sql("select count(*) from rights.snapshots where recording_id = :r and status = 'APPROVED'")
+            .param("r", catalogue.recordingId).query(Int::class.java).single())
+    }
+
+    @Test
+    fun `held royalties are released to payees once the dispute is resolved`() {
+        val (catalogue, run, team) = heldRun(LocalDate.of(2024, 3, 10))
+        val (operator, controller) = team
+
+        val stillDisputed = assertFailsWith<DomainException> { holdReleases.propose(operator, run.id, catalogue.recordingId) }
+        assertEquals("RIGHTS_DISPUTED", stillDisputed.details["reason"])
+
+        resolveDispute(catalogue)
+        val heldBefore = held()
+        val proposal = holdReleases.propose(operator, run.id, catalogue.recordingId)
+        assertEquals(mapOf(catalogue.artistParty to 35_000L, catalogue.producerParty to 15_000L), proposal.lines)
+        assertEquals(ErrorCode.CONFLICT, assertFailsWith<DomainException> { holdReleases.propose(operator, run.id, catalogue.recordingId) }.code, "one live release per hold")
+        val both = platformUser(Role.FINANCE_OPERATOR, Role.FINANCE_CONTROLLER).second
+        val rejected = holdReleases.decide(controller, proposal.id, approve = false, reason = "re-propose by a dual-role user")
+        assertEquals(HoldReleaseStatus.REJECTED, rejected.status)
+        val again = holdReleases.propose(both, run.id, catalogue.recordingId)
+        assertEquals(ErrorCode.FORBIDDEN, assertFailsWith<DomainException> { holdReleases.decide(both, again.id, true, "self approval") }.code)
+        assertEquals(1, deniedAudits(both, "DECIDE_OWN_HOLD_RELEASE"), "a refused self-decision is audited (INV-01)")
+
+        holdReleases.decide(controller, again.id, approve = true, reason = "rights resolved")
+
+        assertEquals(Money(35_000, zmw), payable(catalogue.artistParty))
+        assertEquals(Money(15_000, zmw), payable(catalogue.producerParty))
+        assertEquals(heldBefore - 50_000, held())
+        mockMvc.get("/api/v1/me/royalty-statements") { with(asUser(catalogue.artist)) }.andExpect {
+            jsonPath("$.lines.length()") { value(1) }
+            jsonPath("$.lines[0].amountMinor") { value(35_000) }
+        }
+    }
+
+    private fun deniedAudits(actor: Actor, action: String) =
+        jdbc.sql("select count(*) from platform.audit_events where actor_id = :a and action = :act and outcome = 'DENIED'")
+            .param("a", actor.accountId).param("act", action).query(Int::class.java).single()
+
+    @Test
+    fun `approval refuses to pay out under rights that changed after the proposal`() {
+        val (catalogue, run, team) = heldRun(LocalDate.of(2024, 3, 12))
+        val (operator, controller) = team
+        resolveDispute(catalogue)
+        val proposal = holdReleases.propose(operator, run.id, catalogue.recordingId)
+        val current = rights.snapshotsFor(setOf(catalogue.recordingId)).single { it.status == RightsSnapshotStatus.APPROVED }
+        rights.decide(platformUser(Role.RIGHTS_REVIEWER).second, current.snapshotId, RightsSnapshotStatus.DISPUTED, "new claim after the proposal")
+        val heldBefore = held()
+
+        val stale = assertFailsWith<DomainException> { holdReleases.decide(controller, proposal.id, approve = true, reason = "looks fine") }
+
+        assertEquals(ErrorCode.CONFLICT, stale.code)
+        assertEquals(HoldReleaseStatus.PROPOSED, holdReleases.load(proposal.id).status, "nothing was decided")
+        assertEquals(heldBefore, held(), "nothing left the held account")
+        assertEquals(Money(0, zmw), payable(catalogue.artistParty))
+    }
+
+    @Autowired lateinit var transactionManager: org.springframework.transaction.PlatformTransactionManager
+
+    @Test
+    fun `deciding a release locks the run before the release, the same order a correction uses (no deadlock)`() {
+        val (catalogue, run, team) = heldRun(LocalDate.of(2024, 3, 13))
+        val (operator, controller) = team
+        resolveDispute(catalogue)
+        val proposal = holdReleases.propose(operator, run.id, catalogue.recordingId)
+        val tx = org.springframework.transaction.support.TransactionTemplate(transactionManager)
+        val runLocked = java.util.concurrent.CountDownLatch(1)
+        val letGo = java.util.concurrent.CountDownLatch(1)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            // A correction-like transaction holds the run.
+            val holder = pool.submit {
+                tx.executeWithoutResult {
+                    jdbc.sql("select id from royalty.calculation_runs where id = :id for update").param("id", run.id).query(UUID::class.java).single()
+                    runLocked.countDown()
+                    letGo.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+            runLocked.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            val decision = pool.submit<HoldRelease> { holdReleases.decide(controller, proposal.id, approve = false, reason = "withdrawn") }
+            awaitBlockedOnLock()
+
+            // While the decision waits for the run, it must not already hold the release row.
+            val releaseFree = tx.execute {
+                runCatching {
+                    jdbc.sql("select id from royalty.hold_releases where id = :id for update nowait").param("id", proposal.id).query(UUID::class.java).single()
+                }.isSuccess
+            }
+            letGo.countDown()
+            holder.get(30, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(HoldReleaseStatus.REJECTED, decision.get(30, java.util.concurrent.TimeUnit.SECONDS).status)
+            assertEquals(true, releaseFree, "decide() took the release lock before the run lock")
+        } finally {
+            letGo.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    /** Waits (bounded) until some backend in this database is waiting on a row lock. */
+    private fun awaitBlockedOnLock() {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            val waiting = jdbc.sql("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")
+                .query(Int::class.java).single()
+            if (waiting > 0) return
+            Thread.sleep(20)
+        }
+        error("no backend blocked on a lock within 10s")
+    }
+
+    @Test
+    fun `a correction reverses released holds so nothing is paid twice`() {
+        val day = LocalDate.of(2024, 3, 11)
+        val (catalogue, run, team) = heldRun(day)
+        val (operator, controller) = team
+        resolveDispute(catalogue)
+        val release = holdReleases.propose(operator, run.id, catalogue.recordingId)
+        holdReleases.decide(controller, release.id, approve = true, reason = "rights resolved")
+        assertEquals(Money(35_000, zmw), payable(catalogue.artistParty))
+
+        // Late revenue restates the close; the correction pays the now-resolved rights directly (60,000 pool * 70%).
+        val correction = royalty.calculate(operator, request(day, run.policyVersion, 20_000))
+        royalty.approve(controller, correction.id, "restated revenue")
+
+        assertEquals(Money(42_000, zmw), payable(catalogue.artistParty), "not 35,000 + 42,000")
+        assertEquals(Money(18_000, zmw), payable(catalogue.producerParty))
+        assertEquals(HoldReleaseStatus.REVERSED, holdReleases.load(release.id).status)
     }
 
     @Test

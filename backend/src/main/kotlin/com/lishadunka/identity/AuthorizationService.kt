@@ -29,6 +29,16 @@ class AuthorizationService(
     private val policy: SecurityPolicyProperties,
 ) {
 
+    /**
+     * Allowed with [permission] on [resource], or with [platformPermission] platform-wide (e.g. reviewers). A refusal
+     * is audited against [resource], the thing actually targeted.
+     */
+    fun requireOnResourceOrPlatform(actor: Actor, permission: Permission, resource: ResourceRef, platformPermission: Permission) {
+        if (isAllowed(actor, permission, resource) || isAllowed(actor, platformPermission, ResourceRef.PLATFORM)) return
+        audit.denied(actor.accountId, permission.name, resource.type.name, resource.id.toString())
+        throw ForbiddenException()
+    }
+
     fun require(actor: Actor, permission: Permission, resource: ResourceRef) {
         if (!isAllowed(actor, permission, resource)) {
             audit.denied(actor.accountId, permission.name, resource.type.name, resource.id.toString())
@@ -59,6 +69,33 @@ class AuthorizationService(
             .list()
             .mapNotNull { name -> Role.entries.firstOrNull { it.name == name } }
             .toSet()
+
+    /** Every resource of [type] on which the account holds at least one active grant, with those roles. Bounded. */
+    fun activeGrantsOn(accountId: UUID, type: ResourceType): Map<UUID, Set<Role>> {
+        require(type != ResourceType.PLATFORM) { "platform grants are not resource memberships" }
+        return jdbc.sql(
+            """
+            select resource_id, role from identity.resource_grants
+             where account_id = :accountId and resource_type = :type
+               and revoked_at is null and (expires_at is null or expires_at > :now)
+             order by granted_at, resource_id
+             limit :limit
+            """,
+        )
+            .param("accountId", accountId)
+            .param("type", type.name)
+            .param("now", OffsetDateTime.now(clock))
+            .param("limit", MAX_MEMBERSHIP_GRANTS)
+            .query { rs, _ -> rs.getObject(1, UUID::class.java) to Role.entries.firstOrNull { it.name == rs.getString(2) } }
+            .list()
+            .filter { it.second != null }
+            .groupBy({ it.first }, { requireNotNull(it.second) })
+            .mapValues { it.value.toSet() }
+    }
+
+    private companion object {
+        const val MAX_MEMBERSHIP_GRANTS = 500
+    }
 }
 
 /** Creates and revokes grants. Every change is audited in the same transaction. */

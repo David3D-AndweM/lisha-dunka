@@ -11,7 +11,7 @@ spring:
     enabled: true
     locations: classpath:db/migration
     # Each module owns a schema; Flyway manages all of them (history table lives in "platform").
-    schemas: platform,identity,finance,catalogue,playback,stream_integrity,monetization,ticketing,rights,royalty,media,payments
+    schemas: platform,identity,finance,catalogue,playback,stream_integrity,monetization,ticketing,rights,royalty,media,payments,discovery,library
     default-schema: platform
     clean-disabled: true
   security:
@@ -24,11 +24,25 @@ spring:
   threads:
     virtual:
       enabled: true
+  modulith:
+    events:
+      # Transactional outbox: events are stored with the business transaction and delivered at least once.
+      jdbc:
+        schema: platform
+        schema-initialization:
+          enabled: false   # Flyway owns the table (V12)
+      republish-outstanding-events-on-restart: true
 
 server:
   error:
     include-stacktrace: never
     include-message: never
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+    # Off by default: the document describes every finance and admin operation. CI and local tooling enable it.
+    enabled: ${LISHA_API_DOCS_ENABLED:false}
 
 management:
   endpoints:
@@ -51,8 +65,6 @@ lisha:
     grant-secret: ${LISHA_PLAYBACK_GRANT_SECRET}
     grant-ttl: PT10M
     cdn-base-url: ${LISHA_CDN_BASE_URL:https://media.invalid}
-    # Header set by the trusted edge (CDN/WAF) with the viewer's ISO country. Must be stripped from client input at the edge.
-    territory-header: ${LISHA_TERRITORY_HEADER:X-Lisha-Viewer-Country}
   monetization:
     # Free-tier max quality is a product decision (BP-03). Unset = no free tier.
     free-tier-max-quality: ${LISHA_FREE_TIER_MAX_QUALITY:}
@@ -100,9 +112,42 @@ lisha:
     sandbox:
       enabled: ${LISHA_PAYMENTS_SANDBOX_ENABLED:false}
       webhook-secret: ${LISHA_PAYMENTS_SANDBOX_WEBHOOK_SECRET:}
+  discovery:
+    # Territories with a daily Top chart; generation needs an approved methodology (BP-11).
+    chart-territories: ${LISHA_CHART_TERRITORIES:ZM}
   ticketing:
     reservation-ttl: PT10M
     expiry-sweep-interval-ms: 30000
+  # The edge (CDN/WAF) and the web BFF assert the viewer's ISO country in territory-header, proven by secret-header
+  # carrying this shared secret; without it the territory is ignored (TDS §7.1: client-reported territory is untrusted).
+  # The edge must also strip all three headers from client requests.
+  edge:
+    territory-header: ${LISHA_TERRITORY_HEADER:X-Lisha-Viewer-Country}
+    # The viewer's IP as the edge saw it; keys per-network rate limits. Without the secret the connecting host is used.
+    client-address-header: X-Lisha-Client-Address
+    secret-header: X-Lisha-Edge-Secret
+    secret: ${LISHA_EDGE_SECRET}
+    # Set only while rotating: the old secret stays accepted until the edge sends the new one everywhere.
+    previous-secret: ${LISHA_EDGE_SECRET_PREVIOUS:}
+  # TDS §7.1: limits by account, network, client and sensitive operation; 429 with Retry-After. Buckets live in Redis.
+  rate-limit:
+    enabled: ${LISHA_RATE_LIMIT_ENABLED:true}
+    redis-uri: ${LISHA_REDIS_URI:redis://127.0.0.1:6379/0}
+    key-prefix: "lisha:rl:"
+    timeout: 250ms
+    rules:
+      - { name: account, scope: ACCOUNT, paths: ["/api/**"], capacity: 600, period: 1m }
+      - { name: account-writes, scope: ACCOUNT, paths: ["/api/**"], methods: [POST, PUT, PATCH, DELETE], capacity: 120, period: 1m }
+      - { name: network, scope: NETWORK, paths: ["/api/**"], exclude: ["/api/v1/webhooks/**"], capacity: 1200, period: 1m }
+      - { name: client, scope: CLIENT, paths: ["/api/**"], capacity: 60000, period: 1m }
+      - { name: webhooks, scope: NETWORK, paths: ["/api/v1/webhooks/*"], methods: [POST], capacity: 600, period: 1m }
+      # Sensitive operations, per account.
+      - { name: playback-start, scope: ACCOUNT, paths: ["/api/v1/playback-sessions"], methods: [POST], capacity: 120, period: 1m }
+      - { name: checkout, scope: ACCOUNT, paths: ["/api/v1/checkouts"], methods: [POST], capacity: 10, period: 10m }
+      - { name: ticket-reserve, scope: ACCOUNT, paths: ["/api/v1/events/*/reservations"], methods: [POST], capacity: 20, period: 10m }
+      - { name: upload-start, scope: ACCOUNT, paths: ["/api/v1/recordings/*/upload-sessions", "/api/v1/releases/*/artwork-upload-sessions"], methods: [POST], capacity: 30, period: 1h }
+      - { name: payout-details, scope: ACCOUNT, paths: ["/api/v1/beneficiaries", "/api/v1/beneficiaries/*/verification"], methods: [POST], capacity: 10, period: 1h }
+      - { name: payout-request, scope: ACCOUNT, paths: ["/api/v1/payouts"], methods: [POST], capacity: 10, period: 1h }
 
 logging:
   pattern:

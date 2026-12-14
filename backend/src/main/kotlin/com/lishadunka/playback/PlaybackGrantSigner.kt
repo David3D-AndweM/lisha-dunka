@@ -17,7 +17,6 @@ data class PlaybackProperties(
     val grantSecret: String,
     val grantTtl: Duration = Duration.ofMinutes(10),
     val cdnBaseUrl: URI,
-    val territoryHeader: String = "X-Lisha-Viewer-Country",
 ) {
     init {
         require(grantSecret.toByteArray().size >= MIN_SECRET_BYTES) { "lisha.playback.grant-secret must be at least $MIN_SECRET_BYTES bytes" }

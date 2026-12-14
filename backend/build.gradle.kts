@@ -26,10 +26,16 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.springframework.boot:spring-boot-starter-oauth2-resource-server")
     implementation("org.springframework.modulith:spring-modulith-starter-core")
+    implementation("org.springframework.modulith:spring-modulith-starter-jdbc")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.1.1")
     implementation("org.flywaydb:flyway-database-postgresql")
     implementation("tools.jackson.module:jackson-module-kotlin")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("io.minio:minio:8.6.0")
+    // Distributed rate limiting (TDS §7.1) with buckets in Redis, the TDS's store for ephemeral state.
+    implementation("com.bucket4j:bucket4j_jdk17-core:8.23.0")
+    implementation("com.bucket4j:bucket4j_jdk17-lettuce:8.23.0")
+    implementation("io.lettuce:lettuce-core") // version from the Spring Boot BOM
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
@@ -49,6 +55,9 @@ kotlin {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Files outside this project that tests read; without these, Gradle could reuse a stale passing result.
+    inputs.file("../docs/api/openapi.json").withPropertyName("apiContract")
+    inputs.file("../infra/edge/grant-test-vectors.json").withPropertyName("grantVectors")
     systemProperty("lisha.test.db.url", System.getenv("LISHA_TEST_DB_URL") ?: "jdbc:postgresql://localhost:5432/lisha_dunka_test")
     systemProperty("lisha.test.db.user", System.getenv("LISHA_TEST_DB_USER") ?: System.getProperty("user.name"))
     systemProperty("lisha.test.db.password", System.getenv("LISHA_TEST_DB_PASSWORD") ?: "")

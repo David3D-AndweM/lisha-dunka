@@ -10,7 +10,26 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: https://issuer.test.invalid
+springdoc:
+  api-docs:
+    enabled: true   # ApiContractTest compares the runtime document with docs/api/openapi.json
 lisha:
+  edge:
+    secret: test-only-edge-secret-0123456789abcdef
+  rate-limit:
+    redis-uri: redis://127.0.0.1:6379/15
+    key-prefix: "lisha-test:rl:${random.uuid}:"   # fresh buckets every run; keys expire on their own
+    # Production numbers would throttle a fast suite; these keep every rule active but out of the way, and add probe
+    # rules (capacity 2) on paths nothing else calls for RateLimitTest.
+    rules:
+      - { name: account, scope: ACCOUNT, paths: ["/api/**"], capacity: 1000000, period: 1m }
+      - { name: network, scope: NETWORK, paths: ["/api/**"], exclude: ["/api/v1/webhooks/**"], capacity: 1000000, period: 1m }
+      - { name: client, scope: CLIENT, paths: ["/api/**"], capacity: 1000000, period: 1m }
+      - { name: probe-account, scope: ACCOUNT, paths: ["/api/v1/rate-limit-probe/account"], capacity: 2, period: 1m }
+      - { name: probe-network, scope: NETWORK, paths: ["/api/v1/rate-limit-probe/address"], capacity: 2, period: 1m }
+      - { name: probe-client, scope: CLIENT, paths: ["/api/v1/rate-limit-probe/client"], capacity: 2, period: 1m }
+      - { name: probe-order-account, scope: ACCOUNT, paths: ["/api/v1/rate-limit-probe/order"], capacity: 1, period: 1m }
+      - { name: probe-order-network, scope: NETWORK, paths: ["/api/v1/rate-limit-probe/order"], capacity: 3, period: 1m }
   playback:
     grant-secret: test-secret-not-for-production-0123456789abcdef
     cdn-base-url: https://cdn.test.invalid

@@ -185,7 +185,15 @@ class MediaPipelineTest : IntegrationTest() {
         clientPut(instructions, file)
         assertEquals(ErrorCode.VALIDATION_FAILED, assertFailsWith<DomainException> { uploads.complete(d.owner, instructions.uploadSessionId) }.code)
         assertEquals(ErrorCode.CONFLICT, assertFailsWith<DomainException> { uploads.complete(d.owner, instructions.uploadSessionId) }.code, "session is expired after a mismatch")
-        assertEquals(ErrorCode.FORBIDDEN, assertFailsWith<DomainException> { uploads.complete(actorOf(newUser()), instructions.uploadSessionId) }.code)
+        val stranger = actorOf(newUser())
+        assertEquals(ErrorCode.FORBIDDEN, assertFailsWith<DomainException> { uploads.complete(stranger, instructions.uploadSessionId) }.code)
+        assertEquals(ErrorCode.FORBIDDEN, assertFailsWith<DomainException> { uploads.complete(stranger, java.util.UUID.randomUUID()) }.code)
+        assertEquals(
+            2,
+            jdbc.sql("select count(*) from platform.audit_events where actor_id = :a and outcome = 'DENIED' and resource_type = 'UPLOAD_SESSION'")
+                .param("a", stranger.accountId).query(Int::class.java).single(),
+            "someone else's and unknown upload sessions are refused alike and audited (INV-01)",
+        )
 
         val track = fixtures.publishedTrack(actorOf(newUser()), fixtures.reviewer(actorOf(newUser(strongAuth = true))))
         assertEquals(ErrorCode.CONFLICT, assertFailsWith<DomainException> {

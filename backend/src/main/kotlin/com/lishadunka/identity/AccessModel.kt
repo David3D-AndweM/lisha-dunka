@@ -33,6 +33,7 @@ enum class Permission {
     CLOSE_REVENUE,
     MANAGE_PAYOUTS,
     APPROVE_PAYOUTS,
+    MANAGE_CHARTS,
 }
 
 /**
@@ -51,5 +52,7 @@ enum class Role(val resourceType: ResourceType, val permissions: Set<Permission>
     /** Approves royalty policies and finalizes runs; the database also forbids approving one's own run. */
     FINANCE_CONTROLLER(ResourceType.PLATFORM, setOf(Permission.APPROVE_ROYALTIES, Permission.MANAGE_PRICING, Permission.CLOSE_REVENUE, Permission.APPROVE_PAYOUTS)),
     INTEGRITY_OWNER(ResourceType.PLATFORM, setOf(Permission.MANAGE_STREAM_POLICY)),
+    /** Owns published chart methodology (BP-11). */
+    PRODUCT_OWNER(ResourceType.PLATFORM, setOf(Permission.MANAGE_CHARTS)),
     PLATFORM_ADMIN(ResourceType.PLATFORM, setOf(Permission.MANAGE_MEMBERS)),
 }

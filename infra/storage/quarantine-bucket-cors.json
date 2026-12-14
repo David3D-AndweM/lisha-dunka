@@ -1,0 +1,12 @@
+{
+  "CORSRules": [
+    {
+      "ID": "artist-portal-direct-upload",
+      "AllowedOrigins": ["https://app.lishadunka.example"],
+      "AllowedMethods": ["PUT"],
+      "AllowedHeaders": ["content-type"],
+      "ExposeHeaders": ["etag"],
+      "MaxAgeSeconds": 600
+    }
+  ]
+}

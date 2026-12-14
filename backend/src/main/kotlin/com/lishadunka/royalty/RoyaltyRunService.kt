@@ -44,6 +44,7 @@ class RoyaltyRunService(
     private val rights: RightsService,
     private val ledger: LedgerService,
     private val revenueCloses: RevenueCloseService,
+    private val holdReleases: HoldReleaseService,
     private val authorization: AuthorizationService,
     private val audit: AuditLog,
     private val clock: Clock,
@@ -112,6 +113,9 @@ class RoyaltyRunService(
             val reversal = previous.journalId?.let {
                 ledger.reverse(it, "Superseded by royalty run $runId", actor.accountId.toString(), "royalty-run-reversal:${previous.id}")
             }
+            // Held amounts already released to payees came out of ROYALTY_HELD; reverse them too, or they would be
+            // paid again by the correction.
+            holdReleases.reverseForSupersededRun(previous.id, actor.accountId.toString())
             runs.supersede(previous.id, reversal?.id)
         }
         val journal = RoyaltyPostings.journal(runId, verified, ledger, actor.accountId.toString())?.let(ledger::post)
@@ -161,24 +165,5 @@ class RoyaltyRunService(
             throw DomainException(ErrorCode.INVARIANT_VIOLATION, "Run ${run.id} is not reproducible from its frozen inputs")
         }
         return recomputed
-    }
-
-    /** Pending, approved and disputed statements all reach the calculator; it decides what is payable or held. */
-    private fun toCalculatorRights(r: RecordingRights): RightsSnapshot? {
-        val status = when (r.status) {
-            RightsSnapshotStatus.PENDING -> RightsStatus.PENDING
-            RightsSnapshotStatus.APPROVED -> RightsStatus.APPROVED
-            RightsSnapshotStatus.DISPUTED -> RightsStatus.DISPUTED
-            RightsSnapshotStatus.SUPERSEDED -> return null
-        }
-        return RightsSnapshot(
-            recordingId = r.recordingId,
-            status = status,
-            territories = r.territories,
-            effectiveFrom = r.effectiveFrom,
-            effectiveTo = r.effectiveTo,
-            splits = r.splits.map { RightsSplit(it.partyId, it.basisPoints) },
-            version = "${r.snapshotId}@v${r.version}",
-        )
     }
 }

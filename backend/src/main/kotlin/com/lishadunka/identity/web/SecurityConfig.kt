@@ -19,6 +19,11 @@ import org.springframework.stereotype.Component
 import org.springframework.web.bind.support.WebDataBinderFactory
 import org.springframework.web.context.request.NativeWebRequest
 import org.springframework.web.method.support.HandlerMethodArgumentResolver
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter
+import com.lishadunka.shared.ratelimit.RateLimitFilter
+import com.lishadunka.shared.ratelimit.RateLimiter
+import com.lishadunka.shared.TrustedEdge
+import tools.jackson.databind.json.JsonMapper
 import org.springframework.web.method.support.ModelAndViewContainer
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 
@@ -34,7 +39,13 @@ class SecurityConfig {
      * cannot serve the API.
      */
     @Bean
-    fun apiSecurity(http: HttpSecurity, @Value("\${lisha.runtime.serve-api:true}") serveApi: Boolean): SecurityFilterChain {
+    fun apiSecurity(
+        http: HttpSecurity,
+        @Value("\${lisha.runtime.serve-api:true}") serveApi: Boolean,
+        rateLimiter: RateLimiter,
+        edge: TrustedEdge,
+        json: JsonMapper,
+    ): SecurityFilterChain {
         if (!serveApi) {
             http {
                 csrf { disable() }
@@ -59,12 +70,22 @@ class SecurityConfig {
                 authorize(HttpMethod.GET, "/api/v1/artists/*", permitAll)
                 authorize(HttpMethod.GET, "/api/v1/releases/*", permitAll)
                 authorize(HttpMethod.GET, "/api/v1/events/*", permitAll)
+                authorize(HttpMethod.GET, "/api/v1/search", permitAll)
+                authorize(HttpMethod.GET, "/api/v1/recordings", permitAll)
+                authorize(HttpMethod.GET, "/api/v1/charts/**", permitAll)
+                authorize(HttpMethod.GET, "/api/v1/playlists/*", permitAll)
+                authorize(HttpMethod.GET, "/v3/api-docs", permitAll)
+                authorize(HttpMethod.GET, "/v3/api-docs/**", permitAll)
                 // Payment providers authenticate with signed payloads, verified in PaymentWebhookService.
                 authorize(HttpMethod.POST, "/api/v1/webhooks/*", permitAll)
                 authorize("/api/**", authenticated)
                 authorize(anyRequest, denyAll)
             }
             oauth2ResourceServer { jwt { } }
+            // Network limits before token checks (junk-token floods count); account and client limits once the token is known.
+            // Both run before authorization, so anonymous requests to protected paths count too.
+            addFilterBefore<BearerTokenAuthenticationFilter>(RateLimitFilter(rateLimiter, edge, json, RateLimitFilter.Phase.BEFORE_AUTHENTICATION))
+            addFilterAfter<BearerTokenAuthenticationFilter>(RateLimitFilter(rateLimiter, edge, json, RateLimitFilter.Phase.AFTER_AUTHENTICATION))
         }
         return http.build()
     }
@@ -80,9 +101,13 @@ class ActorArgumentResolver(private val accounts: AccountService) : HandlerMetho
         mavContainer: ModelAndViewContainer?,
         webRequest: NativeWebRequest,
         binderFactory: WebDataBinderFactory?,
-    ): Actor {
+    ): Actor? {
         val auth = SecurityContextHolder.getContext().authentication as? JwtAuthenticationToken
-            ?: throw DomainException(ErrorCode.UNAUTHENTICATED, "Authentication required")
+        if (auth == null) {
+            // A nullable `Actor?` parameter marks an endpoint usable anonymously; a non-null one requires sign-in.
+            if (parameter.isOptional) return null
+            throw DomainException(ErrorCode.UNAUTHENTICATED, "Authentication required")
+        }
         return accounts.resolve(auth.token)
     }
 }

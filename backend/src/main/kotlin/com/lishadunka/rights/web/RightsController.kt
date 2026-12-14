@@ -2,9 +2,11 @@ package com.lishadunka.rights.web
 
 import com.lishadunka.identity.Actor
 import com.lishadunka.rights.RecordingRights
+import com.lishadunka.rights.RightsParty
 import com.lishadunka.rights.RightsProposal
 import com.lishadunka.rights.RightsService
 import com.lishadunka.rights.RightsSnapshotStatus
+import com.lishadunka.rights.RightsStatement
 import com.lishadunka.rights.SplitShare
 import jakarta.validation.Valid
 import jakarta.validation.constraints.Max
@@ -12,6 +14,7 @@ import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Size
 import org.springframework.http.HttpStatus
+import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -40,6 +43,14 @@ class RightsController(private val rights: RightsService) {
     @PostMapping("/rights-parties")
     @ResponseStatus(HttpStatus.CREATED)
     fun createParty(actor: Actor, @Valid @RequestBody body: CreatePartyRequest) = RightsIdResponse(rights.createParty(actor, body.displayName, body.linkToMe))
+
+    /** Parties the caller created or is linked to. */
+    @GetMapping("/rights-parties")
+    fun myParties(actor: Actor): List<RightsParty> = rights.myParties(actor)
+
+    /** Live rights statements for a recording; editors of the owning artist and rights reviewers only. */
+    @GetMapping("/recordings/{recordingId}/rights")
+    fun statements(actor: Actor, @PathVariable recordingId: UUID): List<RightsStatement> = rights.statementsForEditor(actor, recordingId)
 
     @PostMapping("/recordings/{recordingId}/rights")
     @ResponseStatus(HttpStatus.CREATED)

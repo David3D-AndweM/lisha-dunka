@@ -5,7 +5,7 @@ Maps the TDS invariants (§21.2) and evidence matrix (§21.4) to enforcing code 
 release gates still needs a reviewer, a policy version and a retained report (TDS §21.4); a passing
 test is necessary, not sufficient.
 
-Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork, worker isolation, revenue reconciliation and provider-neutral payments.
+Last updated: 2026-12-13 — M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork, worker isolation, revenue reconciliation, provider-neutral payments, held-royalty release, listener web client, the artist studio (web), and a review-hardening pass (security, data integrity, rate limiting, cross-browser, visual and performance checks).
 
 ## Invariants
 
@@ -21,6 +21,7 @@ Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Righ
 | INV-08 Ledger integrity | `V2__finance_ledger.sql` triggers/constraints + `LedgerService` | `LedgerIntegrityTest` | Enforced at DB level |
 | INV-09 Provider idempotency | Our id is the provider reference; webhook inbox de-duplicates by event id; signature + timestamp window; timeouts become UNKNOWN and are resolved by status query, never resubmitted (`payments/*`) | `CheckoutAndWebhookTest`, `PayoutTest`, `RevenueReconciliationTest` | Enforced against the sandbox; each real adapter must pass the same suite |
 | INV-10 Inventory safety | Conditional UPDATE + `ck_inventory_bounds` + exactly-once expiry | `TicketInventoryTest` (60 concurrent buyers / 10 seats) | Enforced |
+| Projection rebuildability (§6.4 inv. 8) | Search is an outbox-fed projection with `SearchProjector.rebuild()` | `DiscoveryTest` | Enforced |
 | INV-11 Audit completeness | `identity/AuditLog` (same-tx success, independent-tx denial), append-only table | `CatalogueAuthorizationTest` | Enforced for implemented actions |
 | INV-12 Recovery evidence | — | — | **Not built** (operational) |
 
@@ -28,30 +29,68 @@ Last updated: 2026-12-12 — M0/M1/M2 core slice, ledger, ticket inventory, Righ
 
 | ID | Automated coverage | Gaps before the gate can close |
 |---|---|---|
-| EV-01 | `CatalogueAuthorizationTest` | Reviewer sign-off |
+| EV-01 | `CatalogueAuthorizationTest`, `ArtistStudioTest` (portal reads: catalogue, drafts, rights, media status; revoked grants; every denial audited; mutation-tested), `MediaStatusViewTest`; e2e `studio.spec.ts` (another artist's release and catalogue are not found) | Reviewer sign-off (required before artist portal launch) |
 | EV-02 | `CatalogueAuthorizationTest` | Territory/window rights at recording level; Rights module |
 | EV-03 | `MediaPipelineTest`, `ArtworkPipelineTest`, `ScannerAndToolsTest`, `WorkerModeSecurityTest` (checksum, non-audio, EICAR, video, too-short, non-square/small artwork, EXIF stripping, scanner outage, stale-upload race, abandoned-upload expiry; real FFmpeg) | Image build and the hardened worker deployment exercised in staging (`infra/deploy/compose.production-example.yml`); real clamd |
 | EV-04 | `PlaybackAndEvidenceTest` | CDN/origin access-control check |
 | EV-05 | `PlaybackAndEvidenceTest` | Duplicate/conflict metrics |
 | EV-06 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (tampered inputs block finalization) | Independent finance review of a synthetic period |
-| EV-07 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (disputed rights held, posted to ROYALTY_HELD) | Fraud-review holds; hold release workflow |
+| EV-07 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (disputed rights held; released after resolution with dual control; releases reversed when the run is corrected; mutation-tested) | Fraud-review holds; policy for holds never resolved (unclaimed royalties) |
 | EV-08 | `LedgerIntegrityTest` | Chart of accounts approval |
 | EV-09 | `CheckoutAndWebhookTest`, `PayoutTest` (duplicate/forged/stale webhooks, timeout-after-accept, timeout-before-arrival, amount mismatch, provider rejection with ledger reversal) | Same scenarios against each real provider's sandbox once D-05 selects them |
 | EV-10 | `TicketInventoryTest` | Payment provider simulation; event-day procedure |
 | EV-11, EV-12, EV-14 | — | Operational exercises |
+| BP-11 Charts | Versioned, product-owner-approved methodology; qualified listener-days only; immutable snapshots with input checksum | `DiscoveryTest` | Enforced |
 | EV-13 | `CatalogueAuthorizationTest` (MFA), `RoyaltyRunWorkflowTest` (calculator ≠ approver), `PayoutTest` (payee ≠ reviewer ≠ approver, also DB constraints) | Reviewer sign-off |
+
+## Artist studio (web, 2026-12-13)
+
+`/studio` in `web/`: artist profiles, a paged catalogue, a release workbench (readiness checklist computed by the
+domain, cover artwork, tracks, audio uploads, rights splits, payees, submit for review, reopen after rejection) and
+royalty statements. Backend additions: `GET /me/artists`, `GET /artists/{id}/releases` (keyset paged),
+`GET /releases/{id}/draft` now returns open gates and the reviewer's note, `POST /releases/{id}/reopen`,
+`GET /recordings/{id}/rights`, `GET /rights-parties`, `GET /releases/{id}/media-status` (scanner signatures hidden);
+V15 indexes. Uploads go browser → presigned URL on the quarantine bucket (never through the web or API servers),
+hashed with a streaming SHA-256 so 500 MB masters need constant memory; the web server refuses upload URLs outside
+`LISHA_UPLOAD_ORIGIN`. `ApiContractTest` now also compares schemas, not only operations.
+
+## Review hardening (2026-12-13)
+
+Three rounds of independent review (security, database, Kotlin, TypeScript); every CRITICAL/HIGH/MEDIUM finding fixed,
+each with a test that failed first; key behaviours also checked by deliberately breaking them (the test must fail).
+- **TDS §7.1 rate limiting**: Bucket4j in Redis, by network (before token decoding), account, OAuth client and sensitive
+  operation; `429` + `Retry-After` (forwarded by the BFF); per-instance in-memory buckets when Redis is down; refunds so
+  refused requests do not drain shared buckets. `RateLimitTest`.
+- **Edge trust**: territory and client address honoured only with `LISHA_EDGE_SECRET` (API and web origin); the BFF
+  forwards both. Zero-downtime rotation via `LISHA_EDGE_SECRET_PREVIOUS` (accepted, never sent; README procedure). Closes "client-reported territory is untrusted". `TrustedEdgeTest`, `security.test.ts`, listener e2e.
+- **Data integrity in the schema** (V16): one approved rights statement per recording; hold-release state shape,
+  transitions, immutable proposals and write-once decisions. `SchemaGuardsTest`. Rights decisions serialized per
+  recording, approval re-checks rights, explicit dispute adjudication; chart generation transactional and serialized;
+  deadlock-free lock order for hold-release decisions; search projection serialized.
+- **Disclosure**: allow-listed artist-facing rejection reasons; library validation messages never echoed; API docs off
+  by default; denials audited against the targeted resource (INV-01).
+- **Web**: open-redirect fix, upload cancel race, persistent live regions, liked state everywhere, liked songs and
+  playlists paged, bounded and logged batch lookups, outage vs not-found, WCAG 2.5.8 like target, 320 px overflow fix.
+- **Checks now in the suite**: Chromium, Firefox and WebKit e2e with axe; visual regression at 320/768/1024/1440 in both
+  themes (macOS baselines; Linux baselines pending, see README); Lighthouse budgets (`npm run perf`): all within budget
+  (mobile LCP ≈ 0.65 s, TBT ≤ 66 ms, CLS 0; landing JS 143 KB of a 150 KB budget).
+
+Known limits: Firefox axe scans of studio pages run on a fresh load of the same URL (Playwright's Firefox build crashes
+when axe runs on a React-updated document; journeys pass without axe; not reproduced in stock Firefox, which is not
+installed here). Lab performance only (local mock, no CDN, no images).
 
 ## Deliberately not built yet (next increments, in dependency order)
 
 1. **Real payment adapters (D-05)**: one adapter per selected provider implementing `PaymentProvider`, each passing the checkout/payout scenario suite against the provider's own sandbox; adapter HTTP timeouts must stay below `lisha.payments.recheck-after`.
-2. **Hold release workflow**: when a dispute resolves, move ROYALTY_HELD to payees through a reviewed journal.
-3. **Transactional outbox**: Spring Modulith event publication registry for `ReleasePublished`, `RoyaltyRunFinalized`, and similar events.
-4. **Listener library, search, charts, awards (M4)**.
-5. **Clients**: Next.js web/artist portal and Flutter app, generated from the OpenAPI contract.
+2. **Clients**: Flutter app. Artist studio follow-ups: member management UI (invite a manager), payout requests and
+   beneficiary registration, release territory/window editing, a rights-reviewer and content-reviewer console.
+3. **Discovery depth**: trending (growth-weighted), genre/emerging-artist surfaces, personalised recommendations, awards voting (TDS §11).
+4. **Events and ticketing completion**: wire ticket payment confirmation to the checkout flow (today `ReservationService.confirm` is called directly).
 
 ## Open policy decisions this code intentionally does not choose
 
 - **Tax on subscriptions:** checkout records captures with zero tax because the tax treatment of plan prices (e.g. VAT-inclusive pricing) is not yet decided. Finance must decide before live sales; the revenue model already carries tax.
+- **Unclaimed royalties:** holds whose rights are never resolved stay in ROYALTY_HELD indefinitely. How long to hold, and what happens afterwards, is a legal/finance decision (TDS §19 item 3).
 - **Payout minimums:** `lisha.payments.payout-minimums` is empty by default, so payouts are disabled until finance approves per-currency values.
 
 

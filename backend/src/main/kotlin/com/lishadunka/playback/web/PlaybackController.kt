@@ -3,12 +3,12 @@ package com.lishadunka.playback.web
 import com.lishadunka.identity.Actor
 import com.lishadunka.monetization.StreamQuality
 import com.lishadunka.playback.PlaybackGrant
-import com.lishadunka.playback.PlaybackProperties
 import com.lishadunka.playback.PlaybackService
 import com.lishadunka.playback.StartPlayback
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
 import com.lishadunka.shared.IDEMPOTENCY_KEY_HEADER
+import com.lishadunka.shared.TrustedEdge
 import com.lishadunka.shared.requireIdempotencyKey
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
@@ -30,7 +30,7 @@ data class StartPlaybackRequest(
 
 @RestController
 @RequestMapping("/api/v1/playback-sessions")
-class PlaybackController(private val playback: PlaybackService, private val properties: PlaybackProperties) {
+class PlaybackController(private val playback: PlaybackService, private val edge: TrustedEdge) {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -45,14 +45,10 @@ class PlaybackController(private val playback: PlaybackService, private val prop
     )
 
     /**
-     * The viewer country comes from a header the edge (CDN/WAF) sets after stripping any client-supplied value.
-     * Missing or malformed means the edge contract is broken; fail closed rather than guess a territory.
+     * The viewer country is asserted by the edge (see [TrustedEdge]). Missing, malformed or unproven means the
+     * edge contract is broken or a client tried to claim a territory; fail closed rather than guess.
      */
     private fun trustedTerritory(request: HttpServletRequest): String =
-        request.getHeader(properties.territoryHeader)?.trim()?.uppercase()?.takeIf { TERRITORY.matches(it) }
+        edge.territoryOf(request)
             ?: throw DomainException(ErrorCode.NOT_AVAILABLE_IN_TERRITORY, "Region could not be determined")
-
-    private companion object {
-        val TERRITORY = Regex("^[A-Z]{2}$")
-    }
 }

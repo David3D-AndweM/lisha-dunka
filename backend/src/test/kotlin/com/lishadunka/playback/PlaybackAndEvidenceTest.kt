@@ -43,11 +43,15 @@ class PlaybackAndEvidenceTest : IntegrationTest() {
             .update()
     }
 
-    private fun startPlayback(user: TestUser, recordingId: UUID, key: String = "play-${UUID.randomUUID()}", country: String? = "ZM", quality: String = "HIGH") =
+    private fun startPlayback(
+        user: TestUser, recordingId: UUID, key: String = "play-${UUID.randomUUID()}", country: String? = "ZM", quality: String = "HIGH",
+        edgeSecret: String? = EDGE_SECRET,
+    ) =
         mockMvc.post("/api/v1/playback-sessions") {
             with(asUser(user)); contentType = MediaType.APPLICATION_JSON
             header("Idempotency-Key", key)
             country?.let { header("X-Lisha-Viewer-Country", it) }
+            edgeSecret?.let { header("X-Lisha-Edge-Secret", it) }
             content = """{"recordingId":"$recordingId","requestedQuality":"$quality"}"""
         }
 
@@ -79,6 +83,9 @@ class PlaybackAndEvidenceTest : IntegrationTest() {
         entitle(listener)
         startPlayback(listener, track.recordingId, country = "NA").andExpect { status { isForbidden() }; jsonPath("$.code") { value("NOT_AVAILABLE_IN_TERRITORY") } }
         startPlayback(listener, track.recordingId, country = null).andExpect { status { isForbidden() } }
+        // A client calling the API directly cannot claim a territory: without the edge secret it is ignored.
+        startPlayback(listener, track.recordingId, edgeSecret = null).andExpect { status { isForbidden() }; jsonPath("$.code") { value("NOT_AVAILABLE_IN_TERRITORY") } }
+        startPlayback(listener, track.recordingId, edgeSecret = "forged-forged-forged-forged-forged-x").andExpect { status { isForbidden() } }
 
         catalogue.takeDown(fixtures.reviewer(actorOf(newUser(strongAuth = true))), track.releaseId, "rights holder complaint")
         startPlayback(listener, track.recordingId).andExpect { status { isForbidden() }; jsonPath("$.code") { value("NOT_PLAYABLE") } }
@@ -164,3 +171,5 @@ class PlaybackAndEvidenceTest : IntegrationTest() {
         assertEquals(ErrorCode.FORBIDDEN, ex.code)
     }
 }
+
+private const val EDGE_SECRET = "test-only-edge-secret-0123456789abcdef"

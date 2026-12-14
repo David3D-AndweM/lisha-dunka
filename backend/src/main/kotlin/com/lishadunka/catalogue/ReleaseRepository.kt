@@ -49,6 +49,89 @@ class ReleaseRepository(private val jdbc: JdbcClient) {
         return header.copy(recordings = recordings(id))
     }
 
+    fun publishedRecordings(ids: Collection<UUID>): Set<UUID> =
+        if (ids.isEmpty()) emptySet() else jdbc.sql(
+            "select r.id from catalogue.recordings r join catalogue.releases rel on rel.id = r.release_id where rel.status = 'PUBLISHED' and r.id = any(:ids)",
+        ).param("ids", ids.toTypedArray()).query(UUID::class.java).list().filterNotNull().toSet()
+
+    /** Public metadata for published recordings among [ids], in one query. */
+    fun publishedRecordingSummaries(ids: Collection<UUID>): List<RecordingSummary> =
+        if (ids.isEmpty()) emptyList() else jdbc.sql(
+            """
+            select r.id, r.title, r.duration_ms, rel.id, rel.title, rel.artwork_path, a.id, a.name, rel.territories
+              from catalogue.recordings r
+              join catalogue.releases rel on rel.id = r.release_id and rel.status = 'PUBLISHED'
+              join catalogue.artists a on a.id = rel.artist_id
+             where r.id = any(:ids)
+            """,
+        )
+            .param("ids", ids.toTypedArray())
+            .query { rs, _ ->
+                @Suppress("UNCHECKED_CAST")
+                RecordingSummary(
+                    rs.getObject(1, UUID::class.java), rs.getString(2), rs.getObject(3) as Int?, rs.getObject(4, UUID::class.java), rs.getString(5),
+                    rs.getString(6), rs.getObject(7, UUID::class.java), rs.getString(8), (rs.getArray(9).array as Array<String>).toSet(),
+                )
+            }
+            .list()
+
+    fun artistNames(ids: Collection<UUID>): Map<UUID, String> =
+        if (ids.isEmpty()) emptyMap() else jdbc.sql("select id, name from catalogue.artists where id = any(:ids)")
+            .param("ids", ids.toTypedArray())
+            .query { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getString(2) }
+            .list()
+            .toMap()
+
+    /**
+     * One page of an artist's releases, newest first. The keyset is (created_at, id) of the [after] release, which
+     * must belong to the same artist; a foreign or unknown cursor yields an empty page rather than another artist's rows.
+     */
+    fun releasesOfArtist(artistId: UUID, after: UUID?, limit: Int): List<ReleaseSummary> =
+        jdbc.sql(
+            """
+            select r.id, r.title, r.release_type, r.status, r.rights_status, r.artwork_status, r.artwork_path, r.updated_at,
+                   (select count(*) from catalogue.recordings rec where rec.release_id = r.id) as recording_count
+              from catalogue.releases r
+             where r.artist_id = :artist
+               and (cast(:after as uuid) is null or (r.created_at, r.id) < (
+                    select c.created_at, c.id from catalogue.releases c where c.id = :after and c.artist_id = :artist))
+             order by r.created_at desc, r.id desc
+             limit :limit
+            """,
+        )
+            .param("artist", artistId).param("after", after).param("limit", limit)
+            .query { rs, _ ->
+                ReleaseSummary(
+                    id = rs.getObject("id", UUID::class.java),
+                    title = rs.getString("title"),
+                    type = ReleaseType.valueOf(rs.getString("release_type")),
+                    status = ReleaseStatus.valueOf(rs.getString("status")),
+                    rightsStatus = RightsReviewStatus.valueOf(rs.getString("rights_status")),
+                    artworkStatus = ArtworkStatus.valueOf(rs.getString("artwork_status")),
+                    artworkPath = rs.getString("artwork_path"),
+                    recordingCount = rs.getInt("recording_count"),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                )
+            }
+            .list()
+
+    /** The most recent transition that carried a reviewer's reason, if any. */
+    fun latestReviewNote(releaseId: UUID): ReviewNote? =
+        jdbc.sql(
+            """
+            select to_status, reason, occurred_at from catalogue.release_status_history
+             where release_id = :id and reason is not null
+             order by id desc limit 1
+            """,
+        )
+            .param("id", releaseId)
+            .query { rs, _ -> ReviewNote(ReleaseStatus.valueOf(rs.getString(1)), rs.getString(2), rs.getTimestamp(3).toInstant()) }
+            .optional()
+            .orElse(null)
+
+    fun publishedReleaseIds(): List<UUID> =
+        jdbc.sql("select id from catalogue.releases where status = 'PUBLISHED' order by id").query(UUID::class.java).list().filterNotNull()
+
     fun findRecordingRelease(recordingId: UUID): UUID? =
         jdbc.sql("select release_id from catalogue.recordings where id = :id")
             .param("id", recordingId).query(UUID::class.java).optional().orElse(null)

@@ -25,6 +25,8 @@ services:
     environment:
       MINIO_ROOT_USER: ${LOCAL_MINIO_USER:-lisha-local}
       MINIO_ROOT_PASSWORD: ${LOCAL_MINIO_PASSWORD:-lisha-local-only-secret}
+      # The artist portal PUTs uploads straight to presigned URLs; only the web app's origin may do so (default is "*").
+      MINIO_API_CORS_ALLOW_ORIGIN: ${LOCAL_WEB_ORIGIN:-http://localhost:3000}
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: [miniodata:/data]
 

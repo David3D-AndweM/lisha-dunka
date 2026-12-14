@@ -82,6 +82,66 @@ for authorization, rights, inventory and money. These choices are expensive to r
     exercises every failure mode in tests. Real adapters wait for D-05 rather than being written against
     unverified API assumptions.
 
+15. **Held-royalty release (added 2026-12-12).** Approving a rights statement retires the currently approved
+    version. *(Amended 2026-12-13: an open dispute is no longer resolved implicitly by approving another version; a
+    reviewer adjudicates it explicitly, DISPUTED -> APPROVED (dismissed) or SUPERSEDED (upheld). See item 19.)* A finance operator proposes releasing a finalized run's
+    hold using the recording's current rights resolved for the run's own pool, split exactly by basis points; a
+    different controller approves (Dr ROYALTY_HELD / Cr ARTIST_PAYABLE). One live release per hold (DB index).
+    Superseding a run reverses its approved releases in the same transaction as its accrual reversal; without this
+    a correction would pay released holds twice (demonstrated by mutation test: 77,000 instead of 42,000).
+
+16. **Outbox, discovery and library (added 2026-12-12).** Spring Modulith's JDBC event publication registry is the
+    transactional outbox (table in `platform`, Flyway-managed); events are thin facts (`ReleasePublished(id)`)
+    and consumers re-read current state, so redelivery and reordering converge. Search is a Postgres full-text
+    projection with the `simple` configuration (no English stemming of Zambian-language names), rebuildable on
+    demand; user input is reduced to letter/number tokens before `to_tsquery`. Charts count distinct
+    listener-days of qualified streams under an append-only methodology approved by a product owner, exclude
+    withdrawn recordings, rank deterministically and are stored as immutable snapshots. The OpenAPI contract is
+    committed and a test fails on drift; tests declare files outside the project as Gradle inputs so cached
+    results cannot hide failures.
+
+17. **Web client (added 2026-12-12).** Next.js 16 App Router with a backend-for-frontend. OIDC code + PKCE (S256)
+    with state and nonce runs server-side (`openid-client`); tokens live only in an iron-session encrypted,
+    httpOnly, SameSite=Lax cookie. Browser mutations go through an allow-listed `/bff` proxy with a same-origin
+    check, so a listener session can never reach finance, review or admin endpoints. The viewer territory is
+    forwarded only from the trusted edge header. CSP is nonce-based for scripts and styles (no `unsafe-inline`),
+    set in `src/proxy.ts`, which per Next.js guidance does nothing else; token refresh lives in route handlers.
+    Fonts are vendored (OFL) so builds never depend on a third-party CDN. The API client is generated from the
+    committed contract and CI fails on drift. Building the client exposed and fixed three contract defects: the
+    server-side `Actor` leaked as a required query parameter, no schema declared required fields, and errors were
+    undocumented. Tooling is pinned exactly; ESLint stays on 9.x because Next's lint plugins do not yet support
+    ESLint 10 (re-evaluate when they do).
+18. **Artist studio (added 2026-12-13).** Studio mutations are Server Actions, not new `/bff` routes: each action is
+    one typed, validated function (Next.js rejects cross-origin invocations), so the listener allow-list stays
+    narrow and nothing generic is exposed. Forms keep progressive enhancement but submit through a transition when
+    JavaScript runs, so a refused submission keeps the artist's input (React resets uncontrolled fields after every
+    form action) and the form clears only on success. Audio and artwork go straight from the browser to the
+    quarantine bucket via presigned PUT; the bucket's CORS rule (`infra/storage/quarantine-bucket-cors.json`) admits
+    only the web origin, and the CSP `connect-src` names only the CDN and upload origins. Next.js occasionally logs
+    `failed to get redirect response` after an action redirect: its self-fetch optimisation failed and it fell back
+    to a normal client redirect. Harmless; observed locally about once per 140 redirects.
+
+19. **Review hardening (added 2026-12-13).** From independent security, database, Kotlin and TypeScript reviews:
+    - *Edge trust.* Viewer territory and address are asserted by the CDN/WAF edge (and by the web BFF on its own API
+      calls) and honoured only with a shared origin secret (`LISHA_EDGE_SECRET`, constant-time comparison; an optional
+      `LISHA_EDGE_SECRET_PREVIOUS` is also accepted, never sent, so the secret rotates without downtime). This
+      replaces trusting a header any client could send (TDS: client-reported territory is untrusted) and replaces
+      `X-Forwarded-For`, whose safety depended on a network topology the repository does not define.
+    - *Rate limiting* (TDS §7.1) uses Bucket4j token buckets in Redis, the TDS's store for ephemeral state. Network
+      rules run before bearer-token decoding (junk-token floods count); account, client and sensitive-operation rules
+      after. The first rejection stops evaluation and refunds tokens already taken, so a refused request cannot
+      exhaust a shared network's allowance. Redis can never slow or stop the API: request threads take no locks,
+      connections open asynchronously with a short connect timeout, and failures fail open (logged).
+    - *Database guards.* The schema itself refuses two approved rights statements for one recording, a hold release
+      in an impossible state, illegal status transitions, and rewrites of a proposal or a recorded decision.
+    - *Concurrency.* Rights decisions serialize per recording; approval re-checks that rights are unchanged since the
+      proposal; chart generation is per-territory transactional and serialized; search projection locks release then
+      artist; hold-release decisions lock run then release (one global order, no deadlock).
+    - *Disclosure.* Artists see allow-listed rejection reasons only; API validation messages are returned only when
+      our own code raised them; `/v3/api-docs` is off by default.
+    - *Paging.* Liked songs (keyset on like time and id) and playlists (keyset on dense position) are read a page at
+      a time; edits answer with the first page only.
+
 ## Consequences
 
 - Moving a module to its own service later is a schema move plus replacing in-process calls with an API or events.

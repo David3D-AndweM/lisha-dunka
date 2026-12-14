@@ -145,7 +145,14 @@ class RoyaltyRunRepository(private val jdbc: JdbcClient) {
             select r.id, r.pool_id, r.period_start, r.period_end, r.currency, p.party_id, p.recording_id, p.rights_version, p.amount_minor, r.policy_version
               from royalty.run_payables p join royalty.calculation_runs r on r.id = p.run_id
              where r.status = 'FINALIZED' and p.party_id = any(:parties)
-             order by r.period_start desc, r.pool_id, p.recording_id
+            union all
+            -- Held royalties later released to the payee appear under the run they were earned in.
+            select r.id, r.pool_id, r.period_start, r.period_end, r.currency, l.party_id, h.recording_id, h.rights_version, l.amount_minor, r.policy_version
+              from royalty.hold_release_lines l
+              join royalty.hold_releases h on h.id = l.release_id and h.status = 'APPROVED'
+              join royalty.calculation_runs r on r.id = h.run_id
+             where r.status = 'FINALIZED' and l.party_id = any(:parties) and l.amount_minor > 0
+             order by 3 desc, 2, 7
             """,
         )
             .param("parties", partyIds.toTypedArray())

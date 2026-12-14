@@ -1,5 +1,6 @@
 package com.lishadunka.catalogue
 
+import com.lishadunka.identity.Role
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
 import java.time.Instant
@@ -80,6 +81,19 @@ data class Release(
             (availableTo == null || at.isBefore(availableTo))
 }
 
+/** Public, listener-facing metadata for one published recording. */
+data class RecordingSummary(
+    val id: UUID,
+    val title: String,
+    val durationMs: Int?,
+    val releaseId: UUID,
+    val releaseTitle: String,
+    val artworkPath: String?,
+    val artistId: UUID,
+    val artistName: String,
+    val territories: Set<String>,
+)
+
 fun invalidTransition(from: ReleaseStatus, to: ReleaseStatus) =
     DomainException(ErrorCode.CONFLICT, "Release cannot move from $from to $to")
 
@@ -88,3 +102,38 @@ fun gatesFailed(failures: List<String>) =
 
 val TERRITORY_CODE = Regex("^[A-Z]{2}$")
 val ISRC_FORMAT = Regex("^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
+
+/** An artist the caller works on, and what their grants there allow. Drives the artist portal's navigation. */
+data class ArtistMembership(
+    val artistId: UUID,
+    val name: String,
+    val roles: List<Role>,
+    val canEditCatalogue: Boolean,
+    val canViewEarnings: Boolean,
+    val canManageMembers: Boolean,
+)
+
+/** One row of an artist's catalogue, in any lifecycle state; only shown to the artist's members and reviewers. */
+data class ReleaseSummary(
+    val id: UUID,
+    val title: String,
+    val type: ReleaseType,
+    val status: ReleaseStatus,
+    val rightsStatus: RightsReviewStatus,
+    val artworkStatus: ArtworkStatus,
+    val artworkPath: String?,
+    val recordingCount: Int,
+    val updatedAt: Instant,
+)
+
+/** Keyset page: pass [nextCursor] as `after` to continue; null means this was the last page. */
+data class ReleasePage(val items: List<ReleaseSummary>, val nextCursor: UUID?)
+
+/** The latest reviewer decision that carried a reason (rejection or takedown). */
+data class ReviewNote(val status: ReleaseStatus, val reason: String, val decidedAt: Instant)
+
+/**
+ * Editor view of a release: the release itself, the submission gates still open (computed by the domain, so
+ * clients never re-implement them) and the latest review note.
+ */
+data class ReleaseDraftView(val release: Release, val submissionGateFailures: List<String>, val reviewNote: ReviewNote?)

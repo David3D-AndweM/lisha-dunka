@@ -94,7 +94,10 @@ class UploadService(
     @Transactional(noRollbackFor = [DomainException::class])
     fun complete(actor: Actor, sessionId: UUID): UploadAccepted {
         val session = media.sessionForUpdate(sessionId)
-        if (session == null || session.accountId != actor.accountId) throw ForbiddenException()
+        if (session == null || session.accountId != actor.accountId) {
+            audit.denied(actor.accountId, "COMPLETE_UPLOAD", "UPLOAD_SESSION", sessionId.toString()) // unknown and foreign alike
+            throw ForbiddenException()
+        }
         if (session.status == UploadStatus.UPLOADED) {
             val id = when (session.purpose) {
                 UploadPurpose.RECORDING_AUDIO -> media.assetIdForSession(sessionId)

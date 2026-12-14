@@ -1,6 +1,8 @@
 package com.lishadunka.media.web
 
 import com.lishadunka.identity.Actor
+import com.lishadunka.media.MediaStatusService
+import com.lishadunka.media.ReleaseMediaStatus
 import com.lishadunka.media.UploadAccepted
 import com.lishadunka.media.UploadInstructions
 import com.lishadunka.media.UploadRequest
@@ -10,6 +12,7 @@ import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Pattern
 import org.springframework.http.HttpStatus
+import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -26,7 +29,12 @@ data class StartUploadRequest(
 
 @RestController
 @RequestMapping("/api/v1")
-class MediaController(private val uploads: UploadService) {
+class MediaController(private val uploads: UploadService, private val status: MediaStatusService) {
+
+    /** Latest upload outcome for each recording and for the artwork of a release; editors and reviewers only. */
+    @GetMapping("/releases/{releaseId}/media-status")
+    fun mediaStatus(actor: Actor, @PathVariable releaseId: UUID): ReleaseMediaStatus = status.forRelease(actor, releaseId)
+
 
     /** Returns a short-lived URL for uploading one audio file directly to private storage. */
     @PostMapping("/recordings/{recordingId}/upload-sessions")

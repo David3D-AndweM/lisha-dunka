@@ -29,7 +29,8 @@ data class ApiError(
     val message: String,
     val retryable: Boolean,
     val details: Map<String, String> = emptyMap(),
-    val requestId: String?,
+    /** Always present: [RequestIdFilter] runs first on every request. */
+    val requestId: String,
 )
 
 const val REQUEST_ID_HEADER = "X-Request-Id"
@@ -70,9 +71,18 @@ class ApiExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException::class, MethodArgumentTypeMismatchException::class, MissingRequestHeaderException::class)
     fun unreadable(ex: Exception): ResponseEntity<ApiError> = respond(ErrorCode.VALIDATION_FAILED, "Malformed request")
 
+    /**
+     * Kotlin's `require` is inlined, so an exception thrown by our own validation has one of our classes as its top
+     * frame and its message was written for clients. Anything else (JDK, JDBC driver, Spring) may carry internals:
+     * the client gets a generic message and the detail is logged.
+     */
     @ExceptionHandler(IllegalArgumentException::class)
-    fun illegalArgument(ex: IllegalArgumentException): ResponseEntity<ApiError> =
-        respond(ErrorCode.VALIDATION_FAILED, ex.message ?: "Invalid request")
+    fun illegalArgument(ex: IllegalArgumentException): ResponseEntity<ApiError> {
+        val ours = ex.stackTrace.firstOrNull()?.className?.startsWith(OUR_PACKAGE) == true
+        if (ours && ex.message != null) return respond(ErrorCode.VALIDATION_FAILED, ex.message.orEmpty())
+        log.warn("Request rejected by a library argument check: {}", ex.toString())
+        return respond(ErrorCode.VALIDATION_FAILED, "Invalid request")
+    }
 
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun integrity(ex: DataIntegrityViolationException): ResponseEntity<ApiError> {
@@ -84,12 +94,12 @@ class ApiExceptionHandler {
     fun unexpected(ex: Exception): ResponseEntity<ApiError> {
         log.error("Unhandled exception", ex)
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-            .body(ApiError("INTERNAL", "Unexpected error", retryable = true, requestId = MDC.get(REQUEST_ID_MDC_KEY)))
+            .body(ApiError("INTERNAL", "Unexpected error", retryable = true, requestId = currentRequestId()))
     }
 
     private fun respond(code: ErrorCode, message: String, details: Map<String, String> = emptyMap()) =
         ResponseEntity.status(statusOf(code))
-            .body(ApiError(code.name, message, code.retryable, details, MDC.get(REQUEST_ID_MDC_KEY)))
+            .body(ApiError(code.name, message, code.retryable, details, currentRequestId()))
 
     private fun statusOf(code: ErrorCode): HttpStatus = when (code) {
         ErrorCode.UNAUTHENTICATED -> HttpStatus.UNAUTHORIZED
@@ -104,4 +114,10 @@ class ApiExceptionHandler {
         ErrorCode.RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS
         ErrorCode.DEPENDENCY_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
     }
+
+    private companion object {
+        const val OUR_PACKAGE = "com.lishadunka."
+    }
+
+    private fun currentRequestId(): String = MDC.get(REQUEST_ID_MDC_KEY) ?: "unavailable"
 }

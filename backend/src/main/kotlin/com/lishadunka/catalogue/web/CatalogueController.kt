@@ -1,9 +1,13 @@
 package com.lishadunka.catalogue.web
 
+import com.lishadunka.catalogue.ArtistMembership
 import com.lishadunka.catalogue.CatalogueService
 import com.lishadunka.catalogue.NewRecording
 import com.lishadunka.catalogue.NewRelease
+import com.lishadunka.catalogue.RecordingSummary
 import com.lishadunka.catalogue.Release
+import com.lishadunka.catalogue.ReleaseDraftView
+import com.lishadunka.catalogue.ReleasePage
 import com.lishadunka.catalogue.ReleaseType
 import com.lishadunka.catalogue.RightsReviewStatus
 import com.lishadunka.identity.Actor
@@ -19,6 +23,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import java.time.Instant
@@ -69,12 +74,33 @@ class CatalogueController(private val catalogue: CatalogueService) {
         catalogue.createDraft(actor, NewRelease(body.artistId, body.title, body.type, body.territories, body.availableFrom, body.availableTo)),
     )
 
+    /** Batch lookup of published recordings, in request order; unknown or unpublished ids are omitted. */
+    @GetMapping("/recordings")
+    fun recordings(@RequestParam ids: List<UUID>): List<RecordingSummary> = catalogue.recordingSummaries(ids)
+
     /** Public view: only published releases are visible. */
     @GetMapping("/releases/{releaseId}")
     fun release(@PathVariable releaseId: UUID): Release = catalogue.publicRelease(releaseId)
 
     @GetMapping("/releases/{releaseId}/draft")
-    fun draft(actor: Actor, @PathVariable releaseId: UUID): Release = catalogue.releaseForEditor(actor, releaseId)
+    fun draft(actor: Actor, @PathVariable releaseId: UUID): ReleaseDraftView = catalogue.draftView(actor, releaseId)
+
+    /** Artists the caller is a member of, with what their grants allow. */
+    @GetMapping("/me/artists")
+    fun myArtists(actor: Actor): List<ArtistMembership> = catalogue.myArtists(actor)
+
+    /** The artist's whole catalogue in every state, newest first; members and platform reviewers only. */
+    @GetMapping("/artists/{artistId}/releases")
+    fun artistReleases(
+        actor: Actor,
+        @PathVariable artistId: UUID,
+        @RequestParam(required = false) after: UUID?,
+        @RequestParam(defaultValue = "25") limit: Int,
+    ): ReleasePage = catalogue.releasesOfArtist(actor, artistId, after, limit)
+
+    /** Moves a rejected release back to draft so the artist can address the review note. */
+    @PostMapping("/releases/{releaseId}/reopen")
+    fun reopen(actor: Actor, @PathVariable releaseId: UUID): Release = catalogue.reopen(actor, releaseId)
 
     @PostMapping("/releases/{releaseId}/recordings")
     @ResponseStatus(HttpStatus.CREATED)

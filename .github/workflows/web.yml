@@ -1,0 +1,64 @@
+name: web
+
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "docs/api/openapi.json", ".github/workflows/web.yml"]
+  pull_request:
+    paths: ["web/**", "docs/api/openapi.json", ".github/workflows/web.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install (lockfile only)
+        run: npm ci --no-fund
+      - name: Dependency audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Generated API types match the committed contract
+        run: |
+          npm run gen:api
+          git diff --exit-code -- src/lib/api/schema.d.ts
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests (80% coverage gate)
+        run: npm test
+
+  e2e:
+    needs: verify
+    runs-on: ubuntu-latest
+    # The pinned Playwright image (same version as @playwright/test) supplies the browsers, their system libraries and
+    # fonts, so screenshots match baselines generated with the same image (README: "Browser, visual and performance checks").
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+    env:
+      HOME: /root # Firefox refuses to start when HOME belongs to another user, as it does under GitHub's container setup
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install (lockfile only)
+        run: npm ci --no-fund
+      - name: End-to-end (production build against mock API/OIDC/CDN)
+        run: npm run test:e2e
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: web/test-results
