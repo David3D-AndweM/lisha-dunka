@@ -107,4 +107,57 @@ class SchemaGuardsTest : IntegrationTest() {
         }
         assertEquals(1, jdbc.sql("select count(*) from rights.snapshots where recording_id = :r and status = 'APPROVED'").param("r", recording).query(Int::class.java).single())
     }
+
+    private fun collection(purpose: String, plan: String?, territory: String?) =
+        jdbc.sql(
+            """
+            insert into payments.collections (id, account_id, purpose, plan_code, provider, territory, currency, amount_minor, payer_hash, payer_hint,
+                status, idempotency_key, request_hash)
+            values (gen_random_uuid(), gen_random_uuid(), :purpose, :plan, 'sandbox', :t, 'ZMW', 100, 'h', '…0000', 'INITIATED', gen_random_uuid()::text, 'r')
+            """,
+        ).param("purpose", purpose).param("plan", plan).param("t", territory).update()
+
+    @Test
+    fun `a collection's purpose fixes its shape - subscriptions name a plan and territory, ticket orders neither`() {
+        assertEquals(1, collection("SUBSCRIPTION", "PREMIUM", "ZM"))
+        assertEquals(1, collection("TICKET_ORDER", null, null))
+        assertFailsWith<DataAccessException>("subscription without a plan") { collection("SUBSCRIPTION", null, "ZM") }
+        assertFailsWith<DataAccessException>("ticket order booked against a plan") { collection("TICKET_ORDER", "PREMIUM", "ZM") }
+        assertFailsWith<DataAccessException>("unknown purpose") { collection("DONATION", null, null) }
+    }
+
+
+    @Test
+    fun `V19 scrubs unkeyed payer and destination hashes and leaves keyed ones alone`() {
+        fun row(payerHash: String): UUID = UUID.randomUUID().also { id ->
+            jdbc.sql(
+                """
+                insert into payments.collections (id, account_id, purpose, plan_code, provider, territory, currency, amount_minor, payer_hash, payer_hint,
+                    status, idempotency_key, request_hash)
+                values (:id, gen_random_uuid(), 'SUBSCRIPTION', 'PREMIUM', 'sandbox', 'ZM', 'ZMW', 100, :ph, '…0000', 'SUCCEEDED', gen_random_uuid()::text, 'r')
+                """,
+            ).param("id", id).param("ph", payerHash).update()
+        }
+        val legacy = row(Hashing.sha256Hex("payer:0977000000"))
+        val beneficiary = UUID.randomUUID().also { id ->
+            jdbc.sql(
+                """
+                insert into payments.beneficiaries (id, party_id, account_id, provider, currency, destination_ciphertext, destination_hash, destination_hint, status)
+                values (:id, gen_random_uuid(), gen_random_uuid(), 'sandbox', 'ZMW', 'v1:x', :h, '…0000', 'REVOKED')
+                """,
+            ).param("id", id).param("h", Hashing.sha256Hex("dest:0966000000")).update()
+        }
+        val keyed = row("v1:" + "a".repeat(64))
+
+        val script = requireNotNull(javaClass.getResource("/db/migration/V19__scrub_unkeyed_payment_hashes.sql")).readText()
+        script.lines().filterNot { it.trimStart().startsWith("--") || it.contains("lock_timeout") }.joinToString("\n")
+            .split(';').map(String::trim).filter(String::isNotEmpty).forEach { jdbc.sql(it).update() }
+
+        fun hashes(id: UUID) = jdbc.sql("select payer_hash, request_hash from payments.collections where id = :id").param("id", id)
+            .query { rs, _ -> rs.getString(1) to rs.getString(2) }.single()
+        assertEquals("scrubbed:unkeyed" to "scrubbed:unkeyed", hashes(legacy))
+        assertEquals("v1:" + "a".repeat(64) to "r", hashes(keyed))
+        assertEquals("scrubbed:unkeyed", jdbc.sql("select destination_hash from payments.beneficiaries where id = :id").param("id", beneficiary).query(String::class.java).single())
+    }
+
 }

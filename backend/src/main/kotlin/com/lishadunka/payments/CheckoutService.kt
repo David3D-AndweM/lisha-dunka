@@ -3,26 +3,33 @@ package com.lishadunka.payments
 import com.lishadunka.identity.Actor
 import com.lishadunka.identity.AuditLog
 import com.lishadunka.monetization.CaptureCommand
-import com.lishadunka.monetization.Plan
 import com.lishadunka.monetization.RevenueService
 import com.lishadunka.monetization.RevenueSource
+import com.lishadunka.shared.CurrencyCode
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
 import com.lishadunka.shared.ForbiddenException
 import com.lishadunka.shared.Hashing
 import com.lishadunka.shared.idempotencyKeyReused
 import org.slf4j.LoggerFactory
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 enum class CollectionStatus { INITIATED, PENDING, UNKNOWN, SUCCEEDED, FAILED, AMOUNT_MISMATCH }
 
+/** What a collection pays for. Only subscriptions are booked as platform revenue (ticket money awaits TDS D-09). */
+enum class CollectionPurpose { SUBSCRIPTION, TICKET_ORDER }
+
 data class CollectionView(
     val id: UUID,
-    val planCode: String,
+    val purpose: CollectionPurpose,
+    /** Set for subscriptions only. */
+    val planCode: String?,
     val provider: String,
     val amountMinor: Long,
     val currency: String,
@@ -32,10 +39,16 @@ data class CollectionView(
 )
 
 /**
- * Subscription checkout (TDS §12.1). The price comes from the plan, never the client. Our collection id is the
- * provider reference, so retries cannot double-charge. A timeout leaves the collection UNKNOWN for the reconciler;
- * it is never resubmitted under a new reference. Success is applied exactly once and records the revenue capture,
- * which in turn grants the entitlement.
+ * Published in the transaction that moves a collection to SUCCEEDED, FAILED or AMOUNT_MISMATCH, so a listener's
+ * effects (ticket issuance, stock release) commit or roll back together with the payment state. May be published
+ * again for the same collection (a repeated failure, or a success after a failure): listeners must be idempotent.
+ */
+data class CollectionSettled(val collectionId: UUID, val purpose: CollectionPurpose, val status: CollectionStatus, val reason: String?)
+
+/**
+ * Checkout (TDS §12.1, §12.2). The amount comes from the plan or the ticket reservation, never the client. Our
+ * collection id is the provider reference, so retries cannot double-charge. A timeout leaves the collection UNKNOWN
+ * for the reconciler; it is never resubmitted under a new reference. Success is applied exactly once.
  */
 @Service
 class CheckoutService(
@@ -43,35 +56,76 @@ class CheckoutService(
     private val providers: PaymentProviders,
     private val revenue: RevenueService,
     private val audit: AuditLog,
+    private val events: ApplicationEventPublisher,
     private val tx: TransactionTemplate,
+    private val fingerprints: PaymentFingerprints,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    /** Subscription checkout: creates the collection, then asks the provider outside any transaction. */
     fun checkout(actor: Actor, planCode: String, providerId: String, payer: String, idempotencyKey: String): CollectionView {
-        val normalizedPayer = payer.trim().replace(" ", "")
-        require(PAYER.matches(normalizedPayer)) { "payer must be 6-32 characters of digits, letters, '+', '-' or '_'" }
-        val provider = providers.find(providerId) ?: throw DomainException(ErrorCode.VALIDATION_FAILED, "Payment provider '$providerId' is not available")
+        val normalizedPayer = normalizePayer(payer)
+        requireProvider(providerId)
         val plan = revenue.activePlan(planCode)
-        val payerHash = Hashing.sha256Hex("payer:$normalizedPayer")
+        val payerHash = fingerprints.payer(normalizedPayer)
         val requestHash = Hashing.sha256Hex("${plan.code}|$providerId|$payerHash")
-
-        val started = requireNotNull(tx.execute { start(actor, plan, providerId, payerHash, normalizedPayer, idempotencyKey, requestHash) })
-        val id = when (started) {
+        val started = requireNotNull(
+            tx.execute {
+                existing(actor.accountId, idempotencyKey)?.let { (view, hash) ->
+                    if (hash != requestHash) throw idempotencyKeyReused()
+                    return@execute Started.Replay(view)
+                }
+                val id = UUID.randomUUID()
+                insert(id, actor, NewCollection(CollectionPurpose.SUBSCRIPTION, plan.code, plan.territory, plan.currency, plan.priceMinor), providerId,
+                    payerHash, normalizedPayer, idempotencyKey, requestHash)
+                audit.succeeded(actor.accountId, "START_CHECKOUT", "COLLECTION", id.toString(), "${plan.code} via $providerId")
+                Started.Created(id)
+            },
+        )
+        val created = when (started) {
             is Started.Replay -> return started.view
             is Started.Created -> started.id
         }
+        return submit(created, normalizedPayer)
+    }
 
+    /**
+     * Creates the collection for a ticket order inside the caller's transaction, with the order id as reference, so
+     * the order and its payment exist together or not at all. The caller then calls [submit] after committing.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun prepareTicketCollection(actor: Actor, orderId: UUID, amountMinor: Long, currency: CurrencyCode, providerId: String, payer: String) {
+        require(amountMinor > 0) { "a collection needs a positive amount" }
+        val normalizedPayer = normalizePayer(payer)
+        requireProvider(providerId)
+        val payerHash = fingerprints.payer(normalizedPayer)
+        insert(orderId, actor, NewCollection(CollectionPurpose.TICKET_ORDER, null, null, currency, amountMinor), providerId, payerHash, normalizedPayer,
+            "order:$orderId", Hashing.sha256Hex("$orderId|$providerId|$payerHash"))
+        audit.succeeded(actor.accountId, "START_CHECKOUT", "COLLECTION", orderId.toString(), "ticket order via $providerId")
+    }
+
+    /**
+     * Sends an INITIATED collection to its provider. Never call inside a transaction: provider calls must not hold
+     * database locks. Anything other than INITIATED is returned unchanged (a retry never resubmits).
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    fun submit(id: UUID, payer: String): CollectionView {
+        val current = view(id)
+        if (current.status != CollectionStatus.INITIATED) return current
+        val provider = requireProvider(current.provider)
+        val description = if (current.purpose == CollectionPurpose.SUBSCRIPTION) "Lisha Dunka ${current.planCode}" else "Lisha Dunka tickets"
         val outcome = try {
-            provider.requestCollection(CollectionRequest(id, plan.priceMinor, plan.currency, normalizedPayer, "Lisha Dunka ${plan.code}"))
+            provider.requestCollection(CollectionRequest(id, current.amountMinor, CurrencyCode.of(current.currency), normalizePayer(payer), description))
         } catch (ex: ProviderOutcomeUnknownException) {
             log.warn("Collection {} outcome unknown; reconciler will query the provider", id, ex)
             null
         }
         tx.executeWithoutResult {
+            val initiated = setOf(CollectionStatus.INITIATED)
             when (outcome) {
-                is Submission.Accepted -> setStatus(id, CollectionStatus.PENDING, null, outcome.providerReference, onlyFrom = setOf(CollectionStatus.INITIATED))
-                is Submission.Rejected -> setStatus(id, CollectionStatus.FAILED, outcome.reason, null, onlyFrom = setOf(CollectionStatus.INITIATED))
-                null -> setStatus(id, CollectionStatus.UNKNOWN, null, null, onlyFrom = setOf(CollectionStatus.INITIATED))
+                is Submission.Accepted -> setStatus(id, CollectionStatus.PENDING, null, outcome.providerReference, onlyFrom = initiated)
+                is Submission.Rejected -> settle(id, current.purpose, CollectionStatus.FAILED, outcome.reason, null, onlyFrom = initiated)
+                null -> setStatus(id, CollectionStatus.UNKNOWN, null, null, onlyFrom = initiated)
             }
         }
         return view(id)
@@ -90,32 +144,22 @@ class CheckoutService(
      */
     @Transactional
     fun apply(reference: UUID, status: ProviderStatus): CollectionStatus? {
-        val row = jdbc.sql("select status, account_id, plan_code, provider, territory, currency, amount_minor from payments.collections where id = :id for update")
+        val row = jdbc.sql(
+            "select status, account_id, plan_code, provider, territory, currency, amount_minor, purpose from payments.collections where id = :id for update",
+        )
             .param("id", reference)
-            .query { rs, _ -> Row(CollectionStatus.valueOf(rs.getString(1)), rs.getObject(2, UUID::class.java), rs.getString(3), rs.getString(4), rs.getString(5).trim(), rs.getString(6).trim(), rs.getLong(7)) }
+            .query { rs, _ ->
+                Row(CollectionStatus.valueOf(rs.getString(1)), rs.getObject(2, UUID::class.java), rs.getString(3), rs.getString(4), rs.getString(5)?.trim(),
+                    rs.getString(6).trim(), rs.getLong(7), CollectionPurpose.valueOf(rs.getString(8)))
+            }
             .optional().orElse(null) ?: return null
         jdbc.sql("update payments.collections set last_checked_at = now() where id = :id").param("id", reference).update()
         if (row.status == CollectionStatus.SUCCEEDED || row.status == CollectionStatus.AMOUNT_MISMATCH) return row.status
 
         return when (status) {
-            is ProviderStatus.Succeeded -> {
-                if (status.amountMinor != row.amountMinor || status.currency.code != row.currency) {
-                    log.error("Collection {} reported {} {} but {} {} was expected", reference, status.amountMinor, status.currency, row.amountMinor, row.currency)
-                    setStatus(reference, CollectionStatus.AMOUNT_MISMATCH, "provider reported ${status.amountMinor} ${status.currency}", status.providerReference)
-                    audit.succeeded(null, "COLLECTION_AMOUNT_MISMATCH", "COLLECTION", reference.toString(), "needs finance review")
-                    return CollectionStatus.AMOUNT_MISMATCH
-                }
-                revenue.recordCapture(
-                    CaptureCommand(row.provider, status.providerReference, RevenueSource.SUBSCRIPTION, row.accountId, row.planCode, row.territory,
-                        status.currency, status.amountMinor, 0, status.occurredAt),
-                    "provider:${row.provider}",
-                )
-                setStatus(reference, CollectionStatus.SUCCEEDED, null, status.providerReference)
-                audit.succeeded(null, "COLLECTION_SUCCEEDED", "COLLECTION", reference.toString())
-                CollectionStatus.SUCCEEDED
-            }
-            is ProviderStatus.Failed -> setStatus(reference, CollectionStatus.FAILED, status.reason, null).let { CollectionStatus.FAILED }
-            ProviderStatus.NotFound -> setStatus(reference, CollectionStatus.FAILED, "provider has no record of the request", null).let { CollectionStatus.FAILED }
+            is ProviderStatus.Succeeded -> succeeded(reference, row, status)
+            is ProviderStatus.Failed -> settle(reference, row.purpose, CollectionStatus.FAILED, status.reason, null)
+            ProviderStatus.NotFound -> settle(reference, row.purpose, CollectionStatus.FAILED, "provider has no record of the request", null)
             ProviderStatus.Pending -> {
                 if (row.status == CollectionStatus.UNKNOWN || row.status == CollectionStatus.INITIATED) setStatus(reference, CollectionStatus.PENDING, null, null)
                 CollectionStatus.PENDING
@@ -123,39 +167,80 @@ class CheckoutService(
         }
     }
 
-    private data class Row(val status: CollectionStatus, val accountId: UUID, val planCode: String, val provider: String, val territory: String, val currency: String, val amountMinor: Long)
+    private fun succeeded(reference: UUID, row: Row, status: ProviderStatus.Succeeded): CollectionStatus {
+        if (status.amountMinor != row.amountMinor || status.currency.code != row.currency) {
+            log.error("Collection {} reported {} {} but {} {} was expected", reference, status.amountMinor, status.currency, row.amountMinor, row.currency)
+            settle(reference, row.purpose, CollectionStatus.AMOUNT_MISMATCH, "provider reported ${status.amountMinor} ${status.currency}", status.providerReference)
+            audit.succeeded(null, "COLLECTION_AMOUNT_MISMATCH", "COLLECTION", reference.toString(), "needs finance review")
+            return CollectionStatus.AMOUNT_MISMATCH
+        }
+        if (row.purpose == CollectionPurpose.SUBSCRIPTION) {
+            revenue.recordCapture(
+                CaptureCommand(row.provider, status.providerReference, RevenueSource.SUBSCRIPTION, row.accountId, requireNotNull(row.planCode),
+                    requireNotNull(row.territory), status.currency, status.amountMinor, 0, status.occurredAt),
+                "provider:${row.provider}",
+            )
+        }
+        settle(reference, row.purpose, CollectionStatus.SUCCEEDED, null, status.providerReference)
+        audit.succeeded(null, "COLLECTION_SUCCEEDED", "COLLECTION", reference.toString())
+        return CollectionStatus.SUCCEEDED
+    }
+
+    private data class Row(
+        val status: CollectionStatus,
+        val accountId: UUID,
+        val planCode: String?,
+        val provider: String,
+        val territory: String?,
+        val currency: String,
+        val amountMinor: Long,
+        val purpose: CollectionPurpose,
+    )
 
     private sealed interface Started {
         data class Created(val id: UUID) : Started
         data class Replay(val view: CollectionView) : Started
     }
 
-    private fun start(actor: Actor, plan: Plan, providerId: String, payerHash: String, payer: String, key: String, requestHash: String): Started {
-        existing(actor.accountId, key)?.let { (view, hash) ->
-            if (hash != requestHash) throw idempotencyKeyReused()
-            return Started.Replay(view)
-        }
-        val id = UUID.randomUUID()
+    private data class NewCollection(val purpose: CollectionPurpose, val planCode: String?, val territory: String?, val currency: CurrencyCode, val amountMinor: Long)
+
+    private fun insert(id: UUID, actor: Actor, c: NewCollection, providerId: String, payerHash: String, payer: String, key: String, requestHash: String) {
         jdbc.sql(
             """
-            insert into payments.collections (id, account_id, plan_code, provider, territory, currency, amount_minor, payer_hash, payer_hint,
+            insert into payments.collections (id, account_id, purpose, plan_code, provider, territory, currency, amount_minor, payer_hash, payer_hint,
                 status, idempotency_key, request_hash)
-            values (:id, :a, :plan, :p, :t, :c, :amt, :ph, :hint, 'INITIATED', :key, :rh)
+            values (:id, :a, :purpose, :plan, :p, :t, :c, :amt, :ph, :hint, 'INITIATED', :key, :rh)
             """,
         )
-            .param("id", id).param("a", actor.accountId).param("plan", plan.code).param("p", providerId).param("t", plan.territory)
-            .param("c", plan.currency.code).param("amt", plan.priceMinor).param("ph", payerHash).param("hint", "…" + payer.takeLast(4))
+            .param("id", id).param("a", actor.accountId).param("purpose", c.purpose.name).param("plan", c.planCode).param("p", providerId)
+            .param("t", c.territory).param("c", c.currency.code).param("amt", c.amountMinor).param("ph", payerHash).param("hint", "…" + payer.takeLast(4))
             .param("key", key).param("rh", requestHash)
             .update()
-        audit.succeeded(actor.accountId, "START_CHECKOUT", "COLLECTION", id.toString(), "${plan.code} via $providerId")
-        return Started.Created(id)
     }
 
-    private fun setStatus(id: UUID, status: CollectionStatus, reason: String?, providerReference: String?, onlyFrom: Set<CollectionStatus>? = null) {
+    /** Moves a collection to a final state and tells listeners, in this transaction. Returns [status]. */
+    private fun settle(
+        id: UUID,
+        purpose: CollectionPurpose,
+        status: CollectionStatus,
+        reason: String?,
+        providerReference: String?,
+        onlyFrom: Set<CollectionStatus>? = null,
+    ): CollectionStatus {
+        if (setStatus(id, status, reason, providerReference, onlyFrom) > 0) events.publishEvent(CollectionSettled(id, purpose, status, reason))
+        return status
+    }
+
+    private fun setStatus(id: UUID, status: CollectionStatus, reason: String?, providerReference: String?, onlyFrom: Set<CollectionStatus>? = null): Int {
         val guard = onlyFrom?.let { " and status in (${it.joinToString { s -> "'${s.name}'" }})" }.orEmpty()
-        jdbc.sql("update payments.collections set status = :s, failure_reason = coalesce(:r, failure_reason), provider_reference = coalesce(:pr, provider_reference), updated_at = now() where id = :id$guard")
+        return jdbc.sql(
+            "update payments.collections set status = :s, failure_reason = coalesce(:r, failure_reason), provider_reference = coalesce(:pr, provider_reference), updated_at = now() where id = :id$guard",
+        )
             .param("s", status.name).param("r", reason).param("pr", providerReference).param("id", id).update()
     }
+
+    private fun requireProvider(providerId: String): PaymentProvider =
+        providers.find(providerId) ?: throw DomainException(ErrorCode.VALIDATION_FAILED, "Payment provider '$providerId' is not available")
 
     private fun existing(accountId: UUID, key: String): Pair<CollectionView, String>? =
         jdbc.sql("select id, request_hash from payments.collections where account_id = :a and idempotency_key = :k")
@@ -165,15 +250,19 @@ class CheckoutService(
             ?.let { (id, hash) -> view(id) to hash }
 
     private fun view(id: UUID): CollectionView =
-        jdbc.sql("select id, plan_code, provider, amount_minor, currency, payer_hint, status, failure_reason from payments.collections where id = :id")
+        jdbc.sql("select id, purpose, plan_code, provider, amount_minor, currency, payer_hint, status, failure_reason from payments.collections where id = :id")
             .param("id", id)
             .query { rs, _ ->
-                CollectionView(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getLong(4), rs.getString(5).trim(), rs.getString(6),
-                    CollectionStatus.valueOf(rs.getString(7)), rs.getString(8))
+                CollectionView(rs.getObject(1, UUID::class.java), CollectionPurpose.valueOf(rs.getString(2)), rs.getString(3), rs.getString(4), rs.getLong(5),
+                    rs.getString(6).trim(), rs.getString(7), CollectionStatus.valueOf(rs.getString(8)), rs.getString(9))
             }
             .single()
 
-    private companion object {
-        val PAYER = Regex("^[A-Za-z0-9+_-]{6,32}$")
+    companion object {
+        private val PAYER = Regex("^[A-Za-z0-9+_-]{6,32}$")
+
+        /** The canonical payer form; throws IllegalArgumentException (a 400) when it is not a plausible wallet or account. */
+        fun normalizePayer(payer: String): String =
+            payer.trim().replace(" ", "").also { require(PAYER.matches(it)) { "payer must be 6-32 characters of digits, letters, '+', '-' or '_'" } }
     }
 }

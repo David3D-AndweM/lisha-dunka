@@ -117,6 +117,9 @@ lisha:
     chart-territories: ${LISHA_CHART_TERRITORIES:ZM}
   ticketing:
     reservation-ttl: PT10M
+    # Once the buyer starts paying, the hold is kept this long (mobile-money approvals can take minutes). Payment
+    # confirmed later still issues nothing and goes to review (BP-10).
+    payment-window: PT15M
     expiry-sweep-interval-ms: 30000
   # The edge (CDN/WAF) and the web BFF assert the viewer's ISO country in territory-header, proven by secret-header
   # carrying this shared secret; without it the territory is ignored (TDS §7.1: client-reported territory is untrusted).
@@ -144,6 +147,7 @@ lisha:
       # Sensitive operations, per account.
       - { name: playback-start, scope: ACCOUNT, paths: ["/api/v1/playback-sessions"], methods: [POST], capacity: 120, period: 1m }
       - { name: checkout, scope: ACCOUNT, paths: ["/api/v1/checkouts"], methods: [POST], capacity: 10, period: 10m }
+      - { name: ticket-order, scope: ACCOUNT, paths: ["/api/v1/orders"], methods: [POST], capacity: 10, period: 10m }
       - { name: ticket-reserve, scope: ACCOUNT, paths: ["/api/v1/events/*/reservations"], methods: [POST], capacity: 20, period: 10m }
       - { name: upload-start, scope: ACCOUNT, paths: ["/api/v1/recordings/*/upload-sessions", "/api/v1/releases/*/artwork-upload-sessions"], methods: [POST], capacity: 30, period: 1h }
       - { name: payout-details, scope: ACCOUNT, paths: ["/api/v1/beneficiaries", "/api/v1/beneficiaries/*/verification"], methods: [POST], capacity: 10, period: 1h }

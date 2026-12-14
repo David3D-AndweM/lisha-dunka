@@ -420,6 +420,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["placeOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orders/{orderId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["order"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizers": {
         parameters: {
             query?: never;
@@ -1209,8 +1241,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             payerHint: string;
-            planCode: string;
+            planCode?: string | null;
             provider: string;
+            /** @enum {string} */
+            purpose: "SUBSCRIPTION" | "TICKET_ORDER";
             /** @enum {string} */
             status: "INITIATED" | "PENDING" | "UNKNOWN" | "SUCCEEDED" | "FAILED" | "AMOUNT_MISMATCH";
         };
@@ -1380,6 +1414,12 @@ export interface components {
             partyId: string;
             /** @enum {string} */
             status: "REQUESTED" | "REVIEWED" | "SUBMITTING" | "SUBMITTED" | "UNKNOWN" | "SETTLED" | "FAILED" | "REJECTED";
+        };
+        PlaceOrderRequest: {
+            payer?: string | null;
+            provider?: string | null;
+            /** Format: uuid */
+            reservationId: string;
         };
         PlaybackGrant: {
             /** Format: date-time */
@@ -1791,6 +1831,19 @@ export interface components {
         };
         StatementResponse: {
             lines: components["schemas"]["StatementLine"][];
+        };
+        TicketOrder: {
+            /** Format: int64 */
+            amountMinor: number;
+            currency: string;
+            failureReason?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            reservationId: string;
+            /** @enum {string} */
+            status: "PAYMENT_PENDING" | "PAID" | "PAYMENT_FAILED" | "LATE_PAYMENT_REVIEW" | "AMOUNT_REVIEW";
+            ticketCodes: string[];
         };
         UpdatePlaylistRequest: {
             /** Format: int32 */
@@ -2957,6 +3010,90 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["StatementResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    placeOrder: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaceOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TicketOrder"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    order: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orderId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["TicketOrder"];
                 };
             };
             /** @description Client error */

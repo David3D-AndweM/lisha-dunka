@@ -10,6 +10,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.security.SecureRandom
 import java.sql.Timestamp
@@ -22,6 +23,8 @@ import java.util.UUID
 @ConfigurationProperties("lisha.ticketing")
 data class TicketingProperties(
     val reservationTtl: Duration = Duration.ofMinutes(10),
+    /** How long a hold is kept once the buyer has started paying (mobile-money approval can take minutes). */
+    val paymentWindow: Duration = Duration.ofMinutes(15),
     val expirySweepIntervalMs: Long = 30_000,
 )
 
@@ -96,8 +99,12 @@ class ReservationService(
      */
     @Scheduled(fixedDelayString = "\${lisha.ticketing.expiry-sweep-interval-ms:30000}", initialDelayString = "\${lisha.ticketing.expiry-sweep-interval-ms:30000}")
     @Transactional
-    fun releaseExpired(): Int =
-        jdbc.sql(
+    fun releaseExpired(): Int {
+        // One sweeper at a time across instances: two sweeps restoring stock to the same ticket types in different
+        // orders could deadlock. A busy lock means another instance is sweeping; this round is skipped.
+        val acquired = jdbc.sql("select pg_try_advisory_xact_lock(:key)").param("key", EXPIRY_SWEEP_LOCK).query(Boolean::class.java).single()
+        if (!acquired) return 0
+        return jdbc.sql(
             """
             with expired as (
                 update ticketing.reservations r set status = 'RELEASED', closed_at = now()
@@ -117,13 +124,23 @@ class ReservationService(
             .param("now", Timestamp.from(clock.instant()))
             .query(Int::class.java)
             .single()
+    }
 
     /**
-     * Called by the payment workflow after the provider confirms settlement. Idempotent; a payment that
-     * arrives after the hold expired is rejected so the late-payment refund/review policy can apply (BP-10).
+     * Issues the tickets for a held reservation. Idempotent; a payment that arrives after the hold expired is
+     * rejected so the late-payment refund/review policy can apply (BP-10). Order payments use [confirmIfHeld].
      */
     @Transactional
-    fun confirm(reservationId: UUID): List<String> {
+    fun confirm(reservationId: UUID): List<String> =
+        confirmIfHeld(reservationId) ?: throw DomainException(ErrorCode.RESERVATION_EXPIRED, "Reservation expired before payment was confirmed")
+
+    /**
+     * Issues the tickets if the hold is still valid and returns their codes (the same codes on every call); null if
+     * the hold expired or was released. Returning rather than throwing keeps the caller's transaction usable, so a
+     * late payment can be recorded for review in the same transaction.
+     */
+    @Transactional
+    fun confirmIfHeld(reservationId: UUID): List<String>? {
         val (status, expiresAt, quantity) = jdbc.sql("select status, expires_at, quantity from ticketing.reservations where id = :id for update")
             .param("id", reservationId)
             .query { rs, _ -> Triple(ReservationStatus.valueOf(rs.getString("status")), rs.getTimestamp("expires_at").toInstant(), rs.getInt("quantity")) }
@@ -132,8 +149,7 @@ class ReservationService(
 
         when {
             status == ReservationStatus.CONFIRMED -> return ticketCodes(reservationId)
-            status == ReservationStatus.RELEASED || !clock.instant().isBefore(expiresAt) ->
-                throw DomainException(ErrorCode.RESERVATION_EXPIRED, "Reservation expired before payment was confirmed")
+            status == ReservationStatus.RELEASED || !clock.instant().isBefore(expiresAt) -> return null
         }
 
         jdbc.sql("update ticketing.reservations set status = 'CONFIRMED', closed_at = now() where id = :id").param("id", reservationId).update()
@@ -142,6 +158,59 @@ class ReservationService(
                 .param("id", UUID.randomUUID()).param("code", newTicketCode()).param("r", reservationId).update()
         }
         return ticketCodes(reservationId)
+    }
+
+    /**
+     * Locks the buyer's reservation for ordering. Someone else's reservation is reported as not found; a hold that
+     * expired or was released cannot be ordered.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun holdFor(actor: Actor, reservationId: UUID): Reservation {
+        val reservation = jdbc.sql(
+            "select id, ticket_type_id, quantity, total_minor, currency, status, expires_at from ticketing.reservations where id = :id and account_id = :a for update",
+        )
+            .param("id", reservationId).param("a", actor.accountId)
+            .query { rs, _ ->
+                Reservation(
+                    rs.getObject("id", UUID::class.java), rs.getObject("ticket_type_id", UUID::class.java), rs.getInt("quantity"),
+                    rs.getLong("total_minor"), rs.getString("currency").trim(), ReservationStatus.valueOf(rs.getString("status")),
+                    rs.getTimestamp("expires_at").toInstant(),
+                )
+            }
+            .optional()
+            .orElseThrow { NotFoundException("Reservation") }
+        if (reservation.status == ReservationStatus.CONFIRMED) throw DomainException(ErrorCode.CONFLICT, "Reservation is already confirmed")
+        if (reservation.status != ReservationStatus.HELD || !clock.instant().isBefore(reservation.expiresAt)) {
+            throw DomainException(ErrorCode.RESERVATION_EXPIRED, "Reservation has expired")
+        }
+        return reservation
+    }
+
+    /** Keeps a held reservation for the payment window once payment has started; never shortens a hold. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun extendForPayment(reservationId: UUID) {
+        jdbc.sql("update ticketing.reservations set expires_at = greatest(expires_at, :until) where id = :id and status = 'HELD'")
+            .param("until", Timestamp.from(clock.instant().plus(properties.paymentWindow))).param("id", reservationId).update()
+    }
+
+    /** Returns a held reservation's stock now (terminal payment failure). Exactly once: later calls and the expiry sweep do nothing. */
+    @Transactional
+    fun release(reservationId: UUID): Boolean =
+        jdbc.sql(
+            """
+            with released as (
+                update ticketing.reservations set status = 'RELEASED', closed_at = now() where id = :id and status = 'HELD'
+                returning ticket_type_id, quantity
+            )
+            update ticketing.ticket_types t set available = t.available + released.quantity from released where t.id = released.ticket_type_id
+            """,
+        )
+            .param("id", reservationId)
+            .update() > 0
+
+    private companion object {
+        /** Advisory lock key for the expiry sweep ("lisha.ticketing.expiry-sweep"). */
+        const val EXPIRY_SWEEP_LOCK = 7_301_442_019L
     }
 
     private fun ticketCodes(reservationId: UUID): List<String> =

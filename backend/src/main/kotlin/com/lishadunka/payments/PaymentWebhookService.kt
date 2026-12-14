@@ -55,7 +55,20 @@ class PaymentWebhookService(
             event.status
         }
 
-        return requireNotNull(tx.execute {
+        val outcome = try {
+            applyOnce(providerId, event, status, body)
+        } catch (ex: RuntimeException) {
+            // Everything (inbox row, payment state, ticket effects) rolled back. Answer 5xx so the provider retries;
+            // a 4xx would tell it to stop, leaving the payment to the reconciler alone.
+            log.error("{} webhook {} could not be applied; asking the provider to retry", providerId, event.eventId, ex)
+            throw DomainException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Webhook could not be processed; please retry")
+        }
+        log.info("{} webhook {} for {} {}: {}", providerId, event.eventId, event.subject, Hashing.sha256Hex(event.reference.toString()).take(8), outcome)
+        return outcome
+    }
+
+    private fun applyOnce(providerId: String, event: WebhookEvent, status: ProviderStatus, body: ByteArray): WebhookOutcome =
+        requireNotNull(tx.execute {
             val inserted = jdbc.sql("insert into payments.webhook_inbox (provider, event_id, payload_hash, outcome) values (:p, :e, :h, 'PROCESSING') on conflict do nothing")
                 .param("p", providerId).param("e", event.eventId).param("h", HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body)))
                 .update()
@@ -65,8 +78,7 @@ class PaymentWebhookService(
                 WebhookSubject.PAYOUT -> payouts.apply(event.reference, status)
             }
             if (applied == null) WebhookOutcome.UNKNOWN_REFERENCE else WebhookOutcome.APPLIED
-        }).also { log.info("{} webhook {} for {} {}: {}", providerId, event.eventId, event.subject, Hashing.sha256Hex(event.reference.toString()).take(8), it) }
-    }
+        })
 
     private companion object {
         const val MAX_BODY_BYTES = 64 * 1024
@@ -93,12 +105,17 @@ class PaymentReconciler(
     @Scheduled(fixedDelayString = "\${lisha.payments.reconcile-interval-ms:60000}", initialDelayString = "\${lisha.payments.reconcile-interval-ms:60000}")
     fun reconcile(): Int = reconcileCollections() + reconcilePayouts()
 
-    fun reconcileCollections(): Int = due("payments.collections", "('INITIATED', 'PENDING', 'UNKNOWN')").count { (id, providerId) ->
-        resolve(id, providerId) { provider -> checkout.apply(id, provider.collectionStatus(id)) }
+    fun reconcileCollections(): Int = due(COLLECTIONS, "('INITIATED', 'PENDING', 'UNKNOWN')").count { (id, providerId) ->
+        resolve(COLLECTIONS, id, providerId) { provider -> checkout.apply(id, provider.collectionStatus(id)) }
     }
 
-    fun reconcilePayouts(): Int = due("payments.payouts", "('SUBMITTING', 'SUBMITTED', 'UNKNOWN')").count { (id, providerId) ->
-        resolve(id, providerId) { provider -> payouts.apply(id, provider.payoutStatus(id)) }
+    fun reconcilePayouts(): Int = due(PAYOUTS, "('SUBMITTING', 'SUBMITTED', 'UNKNOWN')").count { (id, providerId) ->
+        resolve(PAYOUTS, id, providerId) { provider -> payouts.apply(id, provider.payoutStatus(id)) }
+    }
+
+    private companion object {
+        const val COLLECTIONS = "payments.collections"
+        const val PAYOUTS = "payments.payouts"
     }
 
     private fun due(table: String, statuses: String): List<Pair<UUID, String>> =
@@ -107,13 +124,20 @@ class PaymentReconciler(
             .query { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getString(2) }
             .list()
 
-    private fun resolve(id: UUID, providerId: String, action: (PaymentProvider) -> Any?): Boolean {
+    /** Each item stands alone: one that cannot be applied is logged and pushed back, and the round goes on. */
+    private fun resolve(table: String, id: UUID, providerId: String, action: (PaymentProvider) -> Any?): Boolean {
         val provider = providers.find(providerId) ?: return false.also { log.error("No adapter configured for provider {} (item {})", providerId, id) }
         return try {
             action(provider)
             true
         } catch (ex: ProviderOutcomeUnknownException) {
             log.warn("Provider {} still unreachable for {}", providerId, id)
+            false
+        } catch (ex: RuntimeException) {
+            // The item's own transaction rolled back (including its last_checked_at), so record the attempt separately;
+            // otherwise it would stay first in the queue and starve everything behind it.
+            log.error("Could not apply provider state for {} {}; will retry after the recheck interval", table, id, ex)
+            jdbc.sql("update $table set last_checked_at = now() where id = :id").param("id", id).update()
             false
         }
     }

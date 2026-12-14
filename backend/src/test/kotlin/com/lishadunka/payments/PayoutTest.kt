@@ -181,4 +181,18 @@ class PayoutTest : IntegrationTest() {
     @Autowired lateinit var grants: com.lishadunka.identity.GrantService
 
     private fun grantsFor(actor: Actor, vararg roles: Role) = roles.forEach { grants.grantPlatformRoleBySystem(actor.accountId, it, "test fixture") }
+
+    @Test
+    fun `a payout destination is stored encrypted and fingerprinted with a key, never as a reversible hash`() {
+        val actor = actorOf(newUser())
+        val party = rights.createParty(actor, "Payee", linkToSelf = true)
+        val registered = beneficiaries.register(actor, party, "sandbox", zmw, "0966000123")
+        val (ciphertext, hash) = jdbc.sql("select destination_ciphertext, destination_hash from payments.beneficiaries where id = :id").param("id", registered.id)
+            .query { rs, _ -> rs.getString(1) to rs.getString(2) }.single()
+
+        assertTrue("0966000123" !in ciphertext)
+        assertTrue(hash.startsWith("v1:"), hash)
+        assertTrue(com.lishadunka.shared.Hashing.sha256Hex("dest:0966000123") !in hash)
+    }
+
 }

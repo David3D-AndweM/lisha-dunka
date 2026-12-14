@@ -481,9 +481,19 @@
             "type": "string"
           },
           "planCode": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "provider": {
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "SUBSCRIPTION",
+              "TICKET_ORDER"
+            ],
             "type": "string"
           },
           "status": {
@@ -503,8 +513,8 @@
           "currency",
           "id",
           "payerHint",
-          "planCode",
           "provider",
+          "purpose",
           "status"
         ],
         "type": "object"
@@ -1147,6 +1157,33 @@
           "id",
           "partyId",
           "status"
+        ],
+        "type": "object"
+      },
+      "PlaceOrderRequest": {
+        "properties": {
+          "payer": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]{2,40}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reservationId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservationId"
         ],
         "type": "object"
       },
@@ -2644,6 +2681,56 @@
         },
         "required": [
           "lines"
+        ],
+        "type": "object"
+      },
+      "TicketOrder": {
+        "properties": {
+          "amountMinor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "failureReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "reservationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PAYMENT_PENDING",
+              "PAID",
+              "PAYMENT_FAILED",
+              "LATE_PAYMENT_REVIEW",
+              "AMOUNT_REVIEW"
+            ],
+            "type": "string"
+          },
+          "ticketCodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "amountMinor",
+          "currency",
+          "id",
+          "reservationId",
+          "status",
+          "ticketCodes"
         ],
         "type": "object"
       },
@@ -4230,6 +4317,117 @@
         },
         "tags": [
           "royalty-controller"
+        ]
+      }
+    },
+    "/api/v1/orders": {
+      "post": {
+        "operationId": "placeOrder",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketOrder"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Server error"
+          }
+        },
+        "tags": [
+          "ticketing-controller"
+        ]
+      }
+    },
+    "/api/v1/orders/{orderId}": {
+      "get": {
+        "operationId": "order",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketOrder"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Server error"
+          }
+        },
+        "tags": [
+          "ticketing-controller"
         ]
       }
     },

@@ -67,7 +67,7 @@ from the current secret). The order matters: a server must accept the new value 
    The API logs a warning at startup for as long as a previous secret is configured.
 
 Rate limits (TDS §7.1) are configured under `lisha.rate-limit` in `application.yml`: per network (checked before the
-token is decoded), per account, per OAuth client and per sensitive operation (checkout, ticket reservation, upload,
+token is decoded), per account, per OAuth client and per sensitive operation (checkout, ticket reservation, ticket order, upload,
 payout details and requests, playback start). Throttled requests get `429` with `Retry-After`. Buckets live in Redis; if
 Redis is unreachable every rule is still enforced, with in-memory buckets on each instance (so the effective limit is
 per instance until Redis is back), and the outage is logged. Requests never wait on Redis.
@@ -137,6 +137,6 @@ cd web && npm run gen:api
 `identity` (accounts, resource-scoped grants, audit) · `catalogue` (artists, releases, publication gates) ·
 `playback` (entitlement/territory checks, signed grants) · `streamintegrity` (idempotent evidence, versioned
 qualification) · `royalty` (deterministic Streamshare) · `finance` (immutable double-entry ledger) ·
-`ticketing` (events, atomic inventory, tickets, check-in) · `monetization` (plans, revenue, settlement, closes) ·
+`ticketing` (events, atomic inventory, payment-confirmed ticket orders, tickets, check-in) · `monetization` (plans, revenue, settlement, closes) ·
 `rights` (versioned splits) · `media` (upload, scan, transcode, artwork) · `payments` (provider port, checkout,
 payouts) · `discovery` (search projection, charts) · `library` (likes, follows, playlists) · `shared` (kernel).

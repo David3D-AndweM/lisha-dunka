@@ -10,7 +10,6 @@ import com.lishadunka.shared.CurrencyCode
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
 import com.lishadunka.shared.ForbiddenException
-import com.lishadunka.shared.Hashing
 import com.lishadunka.shared.NotFoundException
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
@@ -35,6 +34,7 @@ class BeneficiaryService(
     private val rights: RightsService,
     private val providers: PaymentProviders,
     private val cipher: FieldCipher,
+    private val fingerprints: PaymentFingerprints,
     private val authorization: AuthorizationService,
     private val audit: AuditLog,
 ) {
@@ -58,7 +58,7 @@ class BeneficiaryService(
                 """,
             )
                 .param("id", id).param("party", partyId).param("a", actor.accountId).param("p", providerId).param("c", currency.code)
-                .param("ct", cipher.encrypt(normalized)).param("h", Hashing.sha256Hex("dest:$normalized")).param("hint", "…" + normalized.takeLast(4))
+                .param("ct", cipher.encrypt(normalized)).param("h", fingerprints.destination(normalized)).param("hint", "…" + normalized.takeLast(4))
                 .update()
         } catch (ex: org.springframework.dao.DuplicateKeyException) {
             throw DomainException(ErrorCode.CONFLICT, "This party already has an active beneficiary for $currency; revoke it first")

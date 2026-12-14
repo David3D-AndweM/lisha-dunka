@@ -5,7 +5,7 @@ Maps the TDS invariants (§21.2) and evidence matrix (§21.4) to enforcing code 
 release gates still needs a reviewer, a policy version and a retained report (TDS §21.4); a passing
 test is necessary, not sufficient.
 
-Last updated: 2026-12-13 — M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork, worker isolation, revenue reconciliation, provider-neutral payments, held-royalty release, listener web client, the artist studio (web), and a review-hardening pass (security, data integrity, rate limiting, cross-browser, visual and performance checks).
+Last updated: 2026-12-14 — ticket orders (payment-confirmed issuance); earlier: M0/M1/M2 core slice, ledger, ticket inventory, Rights module, royalty runs and the media pipeline, artwork, worker isolation, revenue reconciliation, provider-neutral payments, held-royalty release, listener web client, the artist studio (web), and a review-hardening pass (security, data integrity, rate limiting, cross-browser, visual and performance checks).
 
 ## Invariants
 
@@ -38,7 +38,7 @@ Last updated: 2026-12-13 — M0/M1/M2 core slice, ledger, ticket inventory, Righ
 | EV-07 | `StreamshareCalculatorTest`, `RoyaltyRunWorkflowTest` (disputed rights held; released after resolution with dual control; releases reversed when the run is corrected; mutation-tested) | Fraud-review holds; policy for holds never resolved (unclaimed royalties) |
 | EV-08 | `LedgerIntegrityTest` | Chart of accounts approval |
 | EV-09 | `CheckoutAndWebhookTest`, `PayoutTest` (duplicate/forged/stale webhooks, timeout-after-accept, timeout-before-arrival, amount mismatch, provider rejection with ledger reversal) | Same scenarios against each real provider's sandbox once D-05 selects them |
-| EV-10 | `TicketInventoryTest` | Payment provider simulation; event-day procedure |
+| EV-10 | `TicketInventoryTest`, `TicketOrderTest` (tickets only after confirmed payment; duplicate callbacks; refused, failed and never-received payments return stock exactly once; late and mismatched payments go to review; hold kept for the payment window; listener failure rolls back and the webhook asks for a retry; a failing item does not stall the reconciler; concurrent idempotent retries; mutation-tested) | Each real provider's sandbox (D-05); event-day procedure; load test of a popular sale; refund execution and ledger entries for ticket money (D-09) |
 | EV-11, EV-12, EV-14 | — | Operational exercises |
 | BP-11 Charts | Versioned, product-owner-approved methodology; qualified listener-days only; immutable snapshots with input checksum | `DiscoveryTest` | Enforced |
 | EV-13 | `CatalogueAuthorizationTest` (MFA), `RoyaltyRunWorkflowTest` (calculator ≠ approver), `PayoutTest` (payee ≠ reviewer ≠ approver, also DB constraints) | Reviewer sign-off |
@@ -53,6 +53,30 @@ royalty statements. Backend additions: `GET /me/artists`, `GET /artists/{id}/rel
 V15 indexes. Uploads go browser → presigned URL on the quarantine bucket (never through the web or API servers),
 hashed with a streaming SHA-256 so 500 MB masters need constant memory; the web server refuses upload URLs outside
 `LISHA_UPLOAD_ORIGIN`. `ApiContractTest` now also compares schemas, not only operations.
+
+## Ticket orders (2026-12-14)
+
+`POST /api/v1/orders` turns the caller's held reservation into an order and a payment collection in one transaction
+(amount from the reservation, never the client); the provider is called after commit. When the collection reaches a
+final state, `CheckoutService` publishes `CollectionSettled` inside that transaction and `OrderService` reacts there:
+paid in time → tickets issued; payment refused, failed or never received → stock returned at once; paid after the hold
+lapsed, or after a failure → `LATE_PAYMENT_REVIEW`, no tickets; different amount → `AMOUNT_REVIEW`. If ticketing
+cannot apply the outcome, the payment state and webhook inbox row roll back and the webhook answers 503 so the
+provider retries; the reconciler handles each item on its own, so one such order cannot stall the rest. Placing an order keeps the hold for `lisha.ticketing.payment-window` (15 min). Free reservations
+are confirmed without a payment. `GET /api/v1/orders/{id}` shows ticket codes to the buyer only, with
+`Cache-Control: no-store`. V17/V18. Independent database, security and Kotlin reviews; every HIGH/MEDIUM fixed test-first.
+
+Known limits:
+- **Ticket money is not in the ledger.** Who holds it and how organizers are settled is decision D-09; until then
+  ticket collections are recorded in `payments.collections` only and are not booked as platform revenue.
+- **Orders in review need people.** Nothing refunds automatically (BP-10 refund policy is undecided); finance works
+  from `ticketing.orders` where status is `LATE_PAYMENT_REVIEW` or `AMOUNT_REVIEW` (indexed). No console yet.
+- Payer and payout-destination fingerprints are keyed HMACs since V19 (one key per purpose, derived from
+  `LISHA_PAYMENTS_DESTINATION_KEY`); earlier unkeyed SHA-256 values were scrubbed, so retrying a pre-upgrade request
+  with the same Idempotency-Key gets 409 instead of a replay. Rotating that key has the same one-off effect.
+  **Operational:** after V19 runs on a database that held real data, run `VACUUM` on `payments.collections`,
+  `payments.beneficiaries` and `ticketing.orders`, and treat older backups and WAL archives as still holding the
+  reversible values until they expire.
 
 ## Review hardening (2026-12-13)
 
@@ -85,11 +109,19 @@ installed here). Lab performance only (local mock, no CDN, no images).
 2. **Clients**: Flutter app. Artist studio follow-ups: member management UI (invite a manager), payout requests and
    beneficiary registration, release territory/window editing, a rights-reviewer and content-reviewer console.
 3. **Discovery depth**: trending (growth-weighted), genre/emerging-artist surfaces, personalised recommendations, awards voting (TDS §11).
-4. **Events and ticketing completion**: wire ticket payment confirmation to the checkout flow (today `ReservationService.confirm` is called directly).
+4. **Ticketing after D-09**: ledger entries for ticket money (organizer liability, service fees, settlement), refunds and
+   chargebacks, and a finance console for orders in review. Web/app ticket purchase UI.
 
 ## Open policy decisions this code intentionally does not choose
 
+The payment, ticket-settlement and refund decisions are laid out with options and consequences in
+[ADR 0002](adr/0002-payment-rails-and-ticket-settlement-decision-brief.md) (proposed; needs finance and legal).
+A real payment adapter must pass `PaymentProviderContract` (backend tests) against its provider's sandbox before it is
+enabled; the sandbox adapter passes it today.
+
 - **Tax on subscriptions:** checkout records captures with zero tax because the tax treatment of plan prices (e.g. VAT-inclusive pricing) is not yet decided. Finance must decide before live sales; the revenue model already carries tax.
+- **Ticket settlement (D-09) and refunds (BP-10):** seller of record, who holds ticket money, organizer settlement,
+  service fees, and what happens to late or mismatched payments (refund or honour). Decides the ledger entries above.
 - **Unclaimed royalties:** holds whose rights are never resolved stay in ROYALTY_HELD indefinitely. How long to hold, and what happens afterwards, is a legal/finance decision (TDS §19 item 3).
 - **Payout minimums:** `lisha.payments.payout-minimums` is empty by default, so payouts are disabled until finance approves per-currency values.
 
