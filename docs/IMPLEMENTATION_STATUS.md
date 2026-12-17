@@ -157,8 +157,20 @@ Owner decisions: [ADR 0003](adr/0003-refunds-review-payout-minimum-and-tax.md).
   while the seats are still held; browsing holds stay at 10 minutes.
 - **Rates are from PwC's Zambia summaries, not ZRA.** A tax adviser must confirm them, and whether streaming
   royalties and ticket sales are treated as assumed here, before real money moves.
-- Not yet: a refund screen in the web studio (the API exists; finance uses it directly today), organiser settlement
+- **The finance console** (`/finance/refunds`, web) is the screen finance works the queue in: each refund leads with
+  the amount, what happened and what approving will do, quotes the note the payer will receive, and requires a
+  written reason before any decision. A failed refund can be proposed again from there. Someone without the role is
+  told so rather than shown the queue.
+- Not yet: organiser settlement
   and the platform fee, the Airtel adapter, Zamtel.
+
+### Accessibility note (2026-12-17)
+
+`--color-danger` and `--color-malachite` had no dark-theme values, so in dark mode the eyebrow ink sat at 2.1:1 and
+error text at 2.8:1 — below WCAG AA — on every page that used them. Both now have dark values (6.8:1 and 6.5:1).
+The axe scans never caught it: axe reports contrast it cannot resolve as "incomplete", not a violation, and the
+suite only failed on violations. `web/e2e/contrast.spec.ts` now measures the painted pixels of the semantic inks
+directly, with WCAG's larger-text threshold applied by the element's own size and weight.
 
 ## Deliberately not built yet (next increments, in dependency order)
 
