@@ -2,13 +2,14 @@ import 'dart:math';
 
 import '../../../core/api_client.dart';
 import '../../../core/api_failure.dart';
+import '../domain/playback_controller.dart';
 import '../domain/playback_grant.dart';
 
 /// Starts playback sessions and reports what was listened to.
 ///
 /// The app never decides what counts as a payable stream: it asks for permission, plays what it is given, and
 /// reports evidence with stable keys. Qualification is the server's (BP-03, BP-04).
-class PlaybackRepository {
+class PlaybackRepository implements PlaybackSessions {
   PlaybackRepository(this._api);
 
   final ApiClient _api;
@@ -22,6 +23,7 @@ class PlaybackRepository {
   /// opening a second one; a new play always gets a new key.
   String newAttempt() => List.generate(16, (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
 
+  @override
   Future<PlaybackGrant> start({
     required String recordingId,
     required StreamQuality quality,
@@ -46,6 +48,7 @@ class PlaybackRepository {
 
   /// Reports listening evidence, in batches the API will accept. Keys make a resend harmless, so a caller may retry
   /// the same events after a failure without inflating anyone's royalties.
+  @override
   Future<void> reportEvidence({required String sessionId, required List<EvidenceEvent> events}) async {
     for (var start = 0; start < events.length; start += maxEventsPerBatch) {
       final batch = events.sublist(start, min(start + maxEventsPerBatch, events.length));

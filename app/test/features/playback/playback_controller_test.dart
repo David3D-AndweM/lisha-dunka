@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lisha_dunka/core/api_failure.dart';
-import 'package:lisha_dunka/features/playback/data/playback_repository.dart';
 import 'package:lisha_dunka/features/playback/domain/audio_player.dart';
 import 'package:lisha_dunka/features/playback/domain/playback_grant.dart';
 import 'package:lisha_dunka/features/playback/domain/playback_controller.dart';
@@ -207,13 +206,13 @@ void main() {
 
     test('a grant that lapses mid-track stops playback rather than letting it fail silently', () async {
       final player = _FakePlayer();
-      final repository = _FakeRepository(onStart: () async => _grant(validFor: const Duration(seconds: 6)));
+      // Less life left than the safety margin, so it counts as already gone.
+      final repository = _FakeRepository(onStart: () async => _grant(validFor: const Duration(seconds: 3)));
       final controller = PlaybackController(sessions: repository, player: player);
       await controller.play(recordingId: _recording, quality: StreamQuality.high);
 
-      // The grant is treated as gone a few seconds before it truly expires.
       player.moveTo(const Duration(seconds: 30));
-      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
       expect(player.stops, greaterThanOrEqualTo(1));
       await controller.flushEvidence();
