@@ -79,6 +79,29 @@ class ApiClient {
     throw const ApiFailure(ApiFailureKind.malformed, 'We could not read the response. Try again shortly.');
   }
 
+  /// DELETEs, or throws [ApiFailure]. Used where removing something is the whole point, such as signing a device out.
+  Future<void> delete(String path, {Map<String, dynamic>? query}) async {
+    var response = await _delete(path, query, await _accessToken?.call());
+    if ((response.statusCode ?? 0) == 401 && _onUnauthorized != null) {
+      final refreshed = await _onUnauthorized();
+      if (refreshed != null) response = await _delete(path, query, refreshed);
+    }
+    final status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) throw ApiFailure(_kindOf(status), _messageFor(_kindOf(status)));
+  }
+
+  Future<Response<dynamic>> _delete(String path, Map<String, dynamic>? query, String? token) async {
+    try {
+      return await _dio.delete<dynamic>(
+        path,
+        queryParameters: query,
+        options: token == null ? null : Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+    } on DioException catch (error) {
+      throw ApiFailure(ApiFailureKind.unreachable, _unreachableMessage(error));
+    }
+  }
+
   Future<Response<dynamic>> _post(String path, Map<String, dynamic> body, String? idempotencyKey, String? token) async {
     try {
       return await _dio.post<dynamic>(
