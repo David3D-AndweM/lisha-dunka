@@ -19,6 +19,15 @@ const SURFACES: { name: string; open: (page: Page) => Promise<void>; fullPage: b
   // 100 rows: the first screen is what matters, and a full-page shot would be enormous.
   { name: "playlist", open: async (page) => { await page.goto(`/playlists/${PLAYLIST}`); }, fullPage: false },
   {
+    name: "finance-refunds",
+    open: async (page) => {
+      await page.request.post("http://localhost:4010/__finance-access?granted=true");
+      await page.goto(`/auth/login?returnTo=${encodeURIComponent("/finance/refunds")}`);
+      await page.waitForURL((url) => url.pathname === "/finance/refunds");
+    },
+    fullPage: true,
+  },
+  {
     name: "studio-start",
     open: async (page) => {
       await page.goto(`/auth/login?returnTo=${encodeURIComponent("/studio")}`);

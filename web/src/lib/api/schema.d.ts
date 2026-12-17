@@ -244,6 +244,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/finance/refunds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/finance/refunds/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["decide_1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/finance/refunds/{id}/repropose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["repropose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hold-releases/{releaseId}/approve": {
         parameters: {
             query?: never;
@@ -1100,7 +1148,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        put: operations["webhook_1"];
         post: operations["webhook"];
         delete?: never;
         options?: never;
@@ -1165,6 +1213,8 @@ export interface components {
         };
         BeneficiaryDecisionRequest: {
             approve: boolean;
+            /** @enum {string|null} */
+            taxResidency?: "RESIDENT" | "NON_RESIDENT" | null;
             verificationRef: string;
         };
         BeneficiaryView: {
@@ -1410,10 +1460,14 @@ export interface components {
             failureReason?: string | null;
             /** Format: uuid */
             id: string;
+            /** Format: int64 */
+            netMinor?: number | null;
             /** Format: uuid */
             partyId: string;
             /** @enum {string} */
             status: "REQUESTED" | "REVIEWED" | "SUBMITTING" | "SUBMITTED" | "UNKNOWN" | "SETTLED" | "FAILED" | "REJECTED";
+            /** Format: int64 */
+            withholdingMinor?: number | null;
         };
         PlaceOrderRequest: {
             payer?: string | null;
@@ -1534,6 +1588,34 @@ export interface components {
             releaseTitle: string;
             territories: string[];
             title: string;
+        };
+        RefundDecisionRequest: {
+            approve: boolean;
+            note: string;
+        };
+        RefundReproposeRequest: {
+            note: string;
+        };
+        RefundView: {
+            /** Format: int64 */
+            amountMinor: number;
+            /** Format: int32 */
+            attempt: number;
+            /** Format: uuid */
+            collectionId: string;
+            /** Format: date-time */
+            createdAt: string;
+            currency: string;
+            decisionNote?: string | null;
+            failureReason?: string | null;
+            /** Format: uuid */
+            id: string;
+            note: string;
+            provider: string;
+            /** @enum {string} */
+            reason: "UNDERPAYMENT" | "OVERPAYMENT_EXCESS" | "LATE_NO_STOCK";
+            /** @enum {string} */
+            status: "PROPOSED" | "REJECTED" | "SUBMITTING" | "SUBMITTED" | "UNKNOWN" | "SUCCEEDED" | "FAILED";
         };
         RegisterBeneficiaryRequest: {
             currency: string;
@@ -1842,7 +1924,7 @@ export interface components {
             /** Format: uuid */
             reservationId: string;
             /** @enum {string} */
-            status: "PAYMENT_PENDING" | "PAID" | "PAYMENT_FAILED" | "LATE_PAYMENT_REVIEW" | "AMOUNT_REVIEW";
+            status: "PAYMENT_PENDING" | "PAID" | "PAYMENT_FAILED" | "REFUND_PENDING" | "REFUNDED" | "LATE_PAYMENT_REVIEW" | "AMOUNT_REVIEW";
             ticketCodes: string[];
         };
         UpdatePlaylistRequest: {
@@ -2499,6 +2581,134 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["IdResponse"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: {
+                status?: "PROPOSED" | "REJECTED" | "SUBMITTING" | "SUBMITTED" | "UNKNOWN" | "SUCCEEDED" | "FAILED";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["RefundView"][];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    decide_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefundDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["RefundView"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    repropose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefundReproposeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["RefundView"];
                 };
             };
             /** @description Client error */
@@ -4940,6 +5150,50 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["UploadAccepted"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    webhook_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": string;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["WebhookResponse"];
                 };
             };
             /** @description Client error */

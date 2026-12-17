@@ -103,6 +103,63 @@ Known limits: Firefox axe scans of studio pages run on a fresh load of the same 
 when axe runs on a React-updated document; journeys pass without axe; not reproduced in stock Firefox, which is not
 installed here). Lab performance only (local mock, no CDN, no images).
 
+## Payment rails and ticket funds (2026-12-15)
+
+Decisions: D-05 direct MNO APIs, D-09 option A ([ADR 0002](adr/0002-payment-rails-and-ticket-settlement-decision-brief.md)).
+
+- **MTN MoMo adapter** (`payments/mtn`): collections (request-to-pay) and payouts (transfer), per-product tokens,
+  our id as `X-Reference-Id` (a retry is answered 409 and treated as already accepted), timeouts and 5xx are unknown
+  outcomes resolved by status query, callbacks are unsigned so they only prompt a status query. Webhooks accept PUT
+  as well as POST. Off unless `LISHA_MTN_ENABLED=true` with complete credentials; startup fails on incomplete config.
+- **Verified against an in-process model of the MTN API, not against MTN.** Before real money: run it on MTN's
+  sandbox with real sandbox credentials, confirm callback method/body and error codes against MTN's current docs,
+  and pass MTN's go-live review. Both adapters pass `PaymentProviderContract`.
+- **Ticket funds** are booked as a liability (`TICKET_FUNDS_HELD`) on every receipt, including late and
+  different-amount payments; refused payments book nothing.
+- Unsigned callbacks (any provider, MTN today) are handled defensively by the core: unknown references are dropped
+  before any provider call or write, "no record" is not read as failure while a request is younger than
+  `recheck-after`, the inbox key comes from the confirmed state (a forged callback cannot claim a genuine event id),
+  and a failed status query answers 503 so the provider retries.
+- **MTN certification checklist** (before real money): callback method (PUT vs POST) and body; error codes for
+  refusals; whether a request can briefly return 404 on status after a timed-out submit (if longer than
+  `recheck-after`, raise it, or an order could fail and then be paid, which lands in LATE_PAYMENT_REVIEW);
+  `expires_in` and token reuse; production base URL and target environment for Zambia.
+- A provider reporting a different currency than requested is booked in that currency and the order goes to
+  AMOUNT_REVIEW; finance must resolve such balances manually.
+- Not yet: Airtel Money adapter, Zamtel (no public API found), organiser settlement and platform fee, refunds.
+
+## Refunds, review, tax and payout policy (2026-12-16)
+
+Owner decisions: [ADR 0003](adr/0003-refunds-review-payout-minimum-and-tax.md).
+
+- **Late ticket payments are valid.** A payment confirmed after the hold lapsed (or after a reported failure) issues
+  the tickets if the seats can still be had: a hold not yet swept keeps its seats; a released one re-takes them
+  through one guarded update, so nothing is oversold. If the seats are gone, the order becomes REFUND_PENDING and a
+  full refund is proposed.
+- **Amounts that do not match.** Less than due → no tickets, seats returned, everything collected is proposed for
+  refund. More than due → tickets issued and the excess proposed for refund, with a note naming the order.
+- **A finance user decides every refund** (`MANAGE_REFUNDS`, `GET/POST /api/v1/finance/refunds`). The system only
+  proposes: amount, reason and the note the payer will see. Approving pays it back through the provider that took the
+  payment; a failed refund is reversed in the ledger and can be proposed again. Refunds of one payment can never add
+  up to more than was collected.
+- **The payer's number is now kept encrypted** (`payments.collections.payer_ciphertext`, the same cipher as payout
+  destinations) solely so a refund can be paid back to it. Payments taken before V21 have none; those refunds must be
+  paid manually (the API says so rather than guessing).
+- **VAT (16%, prices VAT-inclusive)** is recorded on subscription captures and, on a completed ticket sale, moved
+  from `TICKET_FUNDS_HELD` to `TAX_PAYABLE`. An unfulfilled order carries no VAT.
+- **Withholding on payouts** (15% resident, 20% non-resident): the whole gross leaves the payee's balance, the tax is
+  credited to `WHT_PAYABLE` and only the net is sent. Finance records the payee's tax residency when verifying a
+  beneficiary; a beneficiary verified before V22 is withheld at the higher rate until a residency is recorded.
+- **Tax rates are scheduled, never edited** (`finance.tax_rates`, append-only, basis points, effective dates,
+  `MANAGE_TAX`). Rates cannot be backdated, so past calculations can always be reproduced.
+- **Payouts: ZMW only, minimum K50** (`lisha.payments.payout-minimums`).
+- **The payment window is 30 minutes** (`lisha.ticketing.payment-window`), so a slow wallet approval normally lands
+  while the seats are still held; browsing holds stay at 10 minutes.
+- **Rates are from PwC's Zambia summaries, not ZRA.** A tax adviser must confirm them, and whether streaming
+  royalties and ticket sales are treated as assumed here, before real money moves.
+- Not yet: a refund screen in the web studio (the API exists; finance uses it directly today), organiser settlement
+  and the platform fee, the Airtel adapter, Zamtel.
+
 ## Deliberately not built yet (next increments, in dependency order)
 
 1. **Real payment adapters (D-05)**: one adapter per selected provider implementing `PaymentProvider`, each passing the checkout/payout scenario suite against the provider's own sandbox; adapter HTTP timeouts must stay below `lisha.payments.recheck-after`.

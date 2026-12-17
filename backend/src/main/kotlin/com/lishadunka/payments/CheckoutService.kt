@@ -1,5 +1,7 @@
 package com.lishadunka.payments
 
+import com.lishadunka.finance.TaxCode
+import com.lishadunka.finance.TaxService
 import com.lishadunka.identity.Actor
 import com.lishadunka.identity.AuditLog
 import com.lishadunka.monetization.CaptureCommand
@@ -43,7 +45,18 @@ data class CollectionView(
  * effects (ticket issuance, stock release) commit or roll back together with the payment state. May be published
  * again for the same collection (a repeated failure, or a success after a failure): listeners must be idempotent.
  */
-data class CollectionSettled(val collectionId: UUID, val purpose: CollectionPurpose, val status: CollectionStatus, val reason: String?)
+/** [collectedMinor] and [collectedCurrency] are what the provider actually collected (SUCCEEDED and AMOUNT_MISMATCH). */
+data class CollectionSettled(
+    val collectionId: UUID,
+    val purpose: CollectionPurpose,
+    val status: CollectionStatus,
+    val reason: String?,
+    val collectedMinor: Long? = null,
+    val collectedCurrency: String? = null,
+)
+
+/** What a refund needs to know about the payment it returns. */
+data class CollectedPayment(val provider: String, val purpose: CollectionPurpose, val currency: String, val collectedMinor: Long)
 
 /**
  * Checkout (TDS §12.1, §12.2). The amount comes from the plan or the ticket reservation, never the client. Our
@@ -59,6 +72,8 @@ class CheckoutService(
     private val events: ApplicationEventPublisher,
     private val tx: TransactionTemplate,
     private val fingerprints: PaymentFingerprints,
+    private val tax: TaxService,
+    private val cipher: FieldCipher,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -167,21 +182,52 @@ class CheckoutService(
         }
     }
 
+    /**
+     * A ticket sale is complete (tickets issued): the VAT contained in the order total moves from held funds to tax
+     * payable (ADR 0003: prices are VAT-inclusive). Idempotent per order.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun recognizeTicketSale(orderId: UUID, currency: CurrencyCode, orderTotalMinor: Long, at: java.time.Instant) {
+        val vat = TaxService.vatIncluded(orderTotalMinor, tax.rateAt(TaxCode.VAT, at))
+        if (vat > 0) revenue.recordTicketSaleVat(orderId, currency, vat)
+    }
+
+    /** The payment a refund returns: who took it and what was actually collected. Null if nothing was collected. */
+    fun collectedPayment(collectionId: UUID): CollectedPayment? =
+        jdbc.sql("select provider, purpose, collected_currency, collected_minor from payments.collections where id = :id and collected_minor is not null")
+            .param("id", collectionId)
+            .query { rs, _ -> CollectedPayment(rs.getString(1), CollectionPurpose.valueOf(rs.getString(2)), rs.getString(3).trim(), rs.getLong(4)) }
+            .optional().orElse(null)
+
+    /** The payer's number, for paying a refund back. Null for payments taken before numbers were kept (V21). */
+    fun refundDestination(collectionId: UUID): String? =
+        jdbc.sql("select payer_ciphertext from payments.collections where id = :id").param("id", collectionId)
+            .query(String::class.java).optional().orElse(null)?.let(cipher::decrypt)
+
     private fun succeeded(reference: UUID, row: Row, status: ProviderStatus.Succeeded): CollectionStatus {
+        jdbc.sql("update payments.collections set collected_minor = :m, collected_currency = :c where id = :id")
+            .param("m", status.amountMinor).param("c", status.currency.code).param("id", reference).update()
+        if (row.purpose == CollectionPurpose.TICKET_ORDER && status.amountMinor > 0) {
+            // Money that arrived is booked whatever happens to the order (issued, late, or under review).
+            revenue.recordTicketFundsReceived(row.provider, status.providerReference, status.currency, status.amountMinor, "provider:${row.provider}")
+        }
         if (status.amountMinor != row.amountMinor || status.currency.code != row.currency) {
             log.error("Collection {} reported {} {} but {} {} was expected", reference, status.amountMinor, status.currency, row.amountMinor, row.currency)
-            settle(reference, row.purpose, CollectionStatus.AMOUNT_MISMATCH, "provider reported ${status.amountMinor} ${status.currency}", status.providerReference)
+            settle(reference, row.purpose, CollectionStatus.AMOUNT_MISMATCH, "provider reported ${status.amountMinor} ${status.currency}", status.providerReference,
+                collected = status)
             audit.succeeded(null, "COLLECTION_AMOUNT_MISMATCH", "COLLECTION", reference.toString(), "needs finance review")
             return CollectionStatus.AMOUNT_MISMATCH
         }
         if (row.purpose == CollectionPurpose.SUBSCRIPTION) {
             revenue.recordCapture(
                 CaptureCommand(row.provider, status.providerReference, RevenueSource.SUBSCRIPTION, row.accountId, requireNotNull(row.planCode),
-                    requireNotNull(row.territory), status.currency, status.amountMinor, 0, status.occurredAt),
+                    requireNotNull(row.territory), status.currency, status.amountMinor,
+                    // Prices are VAT-inclusive (ADR 0003); the rate in force when the money was received applies.
+                    TaxService.vatIncluded(status.amountMinor, tax.rateAt(TaxCode.VAT, status.occurredAt)), status.occurredAt),
                 "provider:${row.provider}",
             )
         }
-        settle(reference, row.purpose, CollectionStatus.SUCCEEDED, null, status.providerReference)
+        settle(reference, row.purpose, CollectionStatus.SUCCEEDED, null, status.providerReference, collected = status)
         audit.succeeded(null, "COLLECTION_SUCCEEDED", "COLLECTION", reference.toString())
         return CollectionStatus.SUCCEEDED
     }
@@ -208,13 +254,13 @@ class CheckoutService(
         jdbc.sql(
             """
             insert into payments.collections (id, account_id, purpose, plan_code, provider, territory, currency, amount_minor, payer_hash, payer_hint,
-                status, idempotency_key, request_hash)
-            values (:id, :a, :purpose, :plan, :p, :t, :c, :amt, :ph, :hint, 'INITIATED', :key, :rh)
+                payer_ciphertext, status, idempotency_key, request_hash)
+            values (:id, :a, :purpose, :plan, :p, :t, :c, :amt, :ph, :hint, :pc, 'INITIATED', :key, :rh)
             """,
         )
             .param("id", id).param("a", actor.accountId).param("purpose", c.purpose.name).param("plan", c.planCode).param("p", providerId)
             .param("t", c.territory).param("c", c.currency.code).param("amt", c.amountMinor).param("ph", payerHash).param("hint", "…" + payer.takeLast(4))
-            .param("key", key).param("rh", requestHash)
+            .param("pc", cipher.encrypt(payer)).param("key", key).param("rh", requestHash)
             .update()
     }
 
@@ -226,8 +272,11 @@ class CheckoutService(
         reason: String?,
         providerReference: String?,
         onlyFrom: Set<CollectionStatus>? = null,
+        collected: ProviderStatus.Succeeded? = null,
     ): CollectionStatus {
-        if (setStatus(id, status, reason, providerReference, onlyFrom) > 0) events.publishEvent(CollectionSettled(id, purpose, status, reason))
+        if (setStatus(id, status, reason, providerReference, onlyFrom) > 0) {
+            events.publishEvent(CollectionSettled(id, purpose, status, reason, collected?.amountMinor, collected?.currency?.code))
+        }
         return status
     }
 

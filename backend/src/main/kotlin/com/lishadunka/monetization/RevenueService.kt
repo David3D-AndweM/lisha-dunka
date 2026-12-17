@@ -16,6 +16,7 @@ import com.lishadunka.shared.ErrorCode
 import com.lishadunka.shared.NotFoundException
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.sql.Timestamp
 import java.time.Instant
@@ -164,6 +165,42 @@ class RevenueService(
                 .update()
         }
         return entryById(id)
+    }
+
+    /**
+     * Ticket money received (D-09 option A: Lisha Dunka is seller of record and holds the funds). It is owed onward
+     * (organiser settlement or buyer refund), so it is a liability, never revenue; the platform's fee is recognised
+     * only when a settlement policy defines it. Booked at the amount the provider actually collected, whether or not
+     * tickets were issued. Idempotent on (provider, provider reference).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun recordTicketFundsReceived(provider: String, providerReference: String, currency: CurrencyCode, amountMinor: Long, recordedBy: String) {
+        require(amountMinor > 0) { "ticket funds must be positive" }
+        ledger.post(
+            JournalRequest(
+                "TICKET_FUNDS:$provider:$providerReference", "ticket-funds:$provider:$providerReference",
+                "ticket payment held via $provider", recordedBy,
+                listOf(
+                    JournalLine(account("PAYMENT_CLEARING:$provider:$currency", AccountType.ASSET, currency), currency, Side.DEBIT, amountMinor),
+                    JournalLine(account("TICKET_FUNDS_HELD:$currency", AccountType.LIABILITY, currency), currency, Side.CREDIT, amountMinor),
+                ),
+            ),
+        )
+    }
+
+    /** Moves the VAT of a completed ticket sale from held ticket funds to tax payable (ADR 0003). Idempotent per order. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun recordTicketSaleVat(orderId: UUID, currency: CurrencyCode, vatMinor: Long) {
+        require(vatMinor > 0) { "VAT must be positive" }
+        ledger.post(
+            JournalRequest(
+                "TICKET_SALE_VAT:$orderId", "ticket-sale-vat:$orderId", "VAT on ticket order $orderId", "system",
+                listOf(
+                    JournalLine(account("TICKET_FUNDS_HELD:$currency", AccountType.LIABILITY, currency), currency, Side.DEBIT, vatMinor),
+                    JournalLine(account("TAX_PAYABLE:$currency", AccountType.LIABILITY, currency), currency, Side.CREDIT, vatMinor),
+                ),
+            ),
+        )
     }
 
     /** Refund or chargeback. Ends any entitlement the capture granted. Idempotent on (provider, reference, kind). */

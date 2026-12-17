@@ -35,7 +35,18 @@ Production configuration is supplied through the environment only (`LISHA_DB_*`,
 `LISHA_PLAYBACK_GRANT_SECRET`, `LISHA_EDGE_SECRET`, `LISHA_REDIS_URI`, `LISHA_CDN_BASE_URL`, ...). The service refuses
 to start without an OIDC issuer, or with a grant or edge secret shorter than 32 bytes. Optional:
 `LISHA_RATE_LIMIT_ENABLED` (default `true`), `LISHA_API_DOCS_ENABLED` (default `false`; tests and contract tooling
-enable it). Local runs need Redis (`docker compose -f infra/docker-compose.yml up redis`, or any Redis on 6379).
+enable it).
+
+MTN MoMo (off by default; see docs/adr/0002): `LISHA_MTN_ENABLED`, `LISHA_MTN_BASE_URL` (https),
+`LISHA_MTN_TARGET_ENVIRONMENT` (`sandbox` or the value MTN assigns), `LISHA_MTN_CALLBACK_URL`
+(`https://<api host>/api/v1/webhooks/mtn`), and per product `LISHA_MTN_{COLLECTION,DISBURSEMENT}_{SUBSCRIPTION_KEY,API_USER,API_KEY}`
+from the secret manager. When enabled, the service refuses to start if any of these is missing.
+
+Tax rates (VAT, withholding) are data, not configuration: they live in `finance.tax_rates` with effective dates and
+are changed by a finance controller through the service, never by editing rows. Payout minimums are configuration
+(`lisha.payments.payout-minimums`); a currency without an entry cannot be paid out at all.
+
+Local runs need Redis (`docker compose -f infra/docker-compose.yml up redis`, or any Redis on 6379).
 
 ### Edge contract (required in every deployed environment)
 

@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
+import org.springframework.test.web.servlet.put
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -28,58 +29,12 @@ import kotlin.test.assertTrue
 /**
  * TDS §12.2 / BP-10 / EV-10: a reservation becomes tickets only through a confirmed payment. The order is a saga:
  * the order and its payment collection are created together, the provider is called outside any transaction, and the
- * payment's final state drives issuance (paid in time), release of stock (payment failed) or manual review
- * (paid after the hold expired, or a different amount). Duplicate callbacks have no second effect.
+ * payment's final state drives issuance or release of stock. Late and different-amount payments, and refunds, are
+ * covered by TicketRefundTest (ADR 0003). Duplicate callbacks have no second effect.
  */
-class TicketOrderTest : IntegrationTest() {
+class TicketOrderTest : TicketOrderTestBase() {
+    @Autowired lateinit var refundService: com.lishadunka.payments.RefundService
 
-    @Autowired lateinit var ticketing: TicketingService
-    @Autowired lateinit var reservations: ReservationService
-    @Autowired lateinit var orders: OrderService
-    @Autowired lateinit var providers: PaymentProviders
-    @Autowired lateinit var reconciler: PaymentReconciler
-
-    private val sandbox get() = providers.get("sandbox") as SandboxPaymentProvider
-
-    private data class Held(val buyer: Actor, val organizer: Actor, val ticketTypeId: UUID, val reservation: Reservation)
-
-    private fun held(quantity: Int = 2, priceMinor: Long = 25_000, capacity: Int = 5): Held {
-        val organizer = actorOf(newUser())
-        val organizerId = ticketing.createOrganizer(organizer, "Lusaka Live")
-        val eventId = ticketing.createEvent(organizer, organizerId, "Independence Concert", "Heroes Stadium", Instant.now().plus(30, ChronoUnit.DAYS))
-        val typeId = ticketing.addTicketType(organizer, eventId, NewTicketType("General", priceMinor, CurrencyCode.of("ZMW"), capacity, 4))
-        ticketing.openSales(organizer, eventId)
-        val buyer = actorOf(newUser())
-        return Held(buyer, organizer, typeId, reservations.reserve(buyer, eventId, typeId, quantity, "r-${UUID.randomUUID()}"))
-    }
-
-    private fun place(h: Held, payer: String = "0977000000", key: String = "o-${UUID.randomUUID()}") =
-        orders.place(h.buyer, h.reservation.id, "sandbox", payer, key)
-
-    private fun available(typeId: UUID) =
-        jdbc.sql("select available from ticketing.ticket_types where id = :id").param("id", typeId).query(Int::class.java).single()
-
-    private fun tickets(reservationId: UUID) =
-        jdbc.sql("select count(*) from ticketing.tickets where reservation_id = :id").param("id", reservationId).query(Int::class.java).single()
-
-    private fun expire(reservationId: UUID) =
-        jdbc.sql("update ticketing.reservations set expires_at = now() - interval '1 second' where id = :id").param("id", reservationId).update()
-
-    private fun ageCollection(id: UUID) =
-        jdbc.sql("update payments.collections set updated_at = now() - interval '10 minutes', last_checked_at = null where id = :id").param("id", id).update()
-
-    private fun deliverWebhook(orderId: UUID, eventId: String = "evt-${UUID.randomUUID()}") {
-        val (headers, body) = sandbox.signedWebhook(WebhookSubject.COLLECTION, orderId, eventId, Instant.now())
-        mockMvc.post("/api/v1/webhooks/sandbox") {
-            headers.forEach { (k, v) -> header(k, v) }
-            contentType = MediaType.APPLICATION_JSON
-            content = body
-        }.andExpect { status { isOk() } }
-    }
-
-    private fun collection(orderId: UUID): Pair<String, CollectionStatus> =
-        jdbc.sql("select purpose, status from payments.collections where id = :id").param("id", orderId)
-            .query { rs, _ -> rs.getString(1) to CollectionStatus.valueOf(rs.getString(2)) }.single()
 
     @Test
     fun `a confirmed payment issues the tickets exactly once, for the server-computed total`() {
@@ -106,17 +61,46 @@ class TicketOrderTest : IntegrationTest() {
         assertEquals(3, available(h.ticketTypeId), "issued tickets keep their stock")
     }
 
+    /** Lines of the ticket-funds journal(s) for a collection: (account code, side, amount). */
+    private fun ticketFundsLines(orderId: UUID): List<Triple<String, String, Long>> =
+        jdbc.sql(
+            """
+            select a.code, l.side, l.amount_minor from finance.journal_transactions t
+              join finance.journal_lines l on l.transaction_id = t.id
+              join finance.ledger_accounts a on a.id = l.account_id
+             where t.business_reference = :ref order by l.side desc, a.code
+            """,
+        ).param("ref", "TICKET_FUNDS:sandbox:sbx-$orderId").query { rs, _ -> Triple(rs.getString(1), rs.getString(2), rs.getLong(3)) }.list()
+
     @Test
-    fun `ticket money is not booked as platform revenue until the settlement model (D-09) is decided`() {
+    fun `money paid for tickets is held for organisers as a liability, never booked as platform revenue (D-09 option A)`() {
         val h = held()
         val order = place(h)
         sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now().minusSeconds(1))
         deliverWebhook(order.id)
+        deliverWebhook(order.id) // redelivery
+        reconciler.reconcileCollections()
 
         assertEquals(OrderStatus.PAID, orders.viewFor(h.buyer, order.id).status)
+        assertEquals(
+            listOf(Triple("PAYMENT_CLEARING:sandbox:ZMW", "D", order.amountMinor), Triple("TICKET_FUNDS_HELD:ZMW", "C", order.amountMinor)),
+            ticketFundsLines(order.id),
+            "booked exactly once",
+        )
         val revenue = jdbc.sql("select count(*) from monetization.revenue_entries where provider_reference = :r").param("r", "sbx-${order.id}")
             .query(Int::class.java).single()
         assertEquals(0, revenue)
+    }
+
+    @Test
+    fun `a refused payment books nothing`() {
+        val h = held()
+        val order = place(h)
+        sandbox.fail(WebhookSubject.COLLECTION, order.id, "insufficient funds")
+        deliverWebhook(order.id)
+
+        assertEquals(OrderStatus.PAYMENT_FAILED, orders.viewFor(h.buyer, order.id).status)
+        assertEquals(emptyList(), ticketFundsLines(order.id))
     }
 
     @Test
@@ -163,69 +147,6 @@ class TicketOrderTest : IntegrationTest() {
 
         assertEquals(OrderStatus.PAYMENT_FAILED, orders.viewFor(h.buyer, order.id).status)
         assertEquals(5, available(h.ticketTypeId))
-    }
-
-    @Test
-    fun `payment confirmed after the hold expired goes to manual review and issues nothing (BP-10)`() {
-        val h = held(quantity = 2)
-        val order = place(h)
-        expire(h.reservation.id)
-        reservations.releaseExpired()
-        assertEquals(5, available(h.ticketTypeId))
-
-        sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now())
-        deliverWebhook(order.id)
-
-        val review = orders.viewFor(h.buyer, order.id)
-        assertEquals(OrderStatus.LATE_PAYMENT_REVIEW, review.status)
-        assertTrue(review.ticketCodes.isEmpty())
-        assertEquals(0, tickets(h.reservation.id))
-        assertEquals(5, available(h.ticketTypeId), "the released stock is not taken a second time")
-        assertEquals(CollectionStatus.SUCCEEDED, collection(order.id).second, "the money moved; finance must resolve it")
-    }
-
-    @Test
-    fun `payment confirmed after expiry but before the sweep also goes to review, and the sweep still returns the stock`() {
-        val h = held(quantity = 2)
-        val order = place(h)
-        expire(h.reservation.id)
-
-        sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now())
-        deliverWebhook(order.id)
-        reservations.releaseExpired()
-
-        assertEquals(OrderStatus.LATE_PAYMENT_REVIEW, orders.viewFor(h.buyer, order.id).status)
-        assertEquals(0, tickets(h.reservation.id))
-        assertEquals(5, available(h.ticketTypeId))
-    }
-
-    @Test
-    fun `a success reported after a failure goes to review, because the stock was already returned`() {
-        val h = held(quantity = 2)
-        val order = place(h)
-        sandbox.fail(WebhookSubject.COLLECTION, order.id, "timeout at wallet")
-        deliverWebhook(order.id)
-        assertEquals(5, available(h.ticketTypeId))
-
-        sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now())
-        deliverWebhook(order.id)
-
-        assertEquals(OrderStatus.LATE_PAYMENT_REVIEW, orders.viewFor(h.buyer, order.id).status)
-        assertEquals(0, tickets(h.reservation.id))
-        assertEquals(5, available(h.ticketTypeId))
-    }
-
-    @Test
-    fun `a provider reporting a different amount holds the order for review and issues nothing`() {
-        val h = held(quantity = 2)
-        val order = place(h)
-        sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now(), amountMinor = 1)
-        deliverWebhook(order.id)
-
-        val review = orders.viewFor(h.buyer, order.id)
-        assertEquals(OrderStatus.AMOUNT_REVIEW, review.status)
-        assertEquals("Your payment is being reviewed", review.failureReason, "provider detail stays internal")
-        assertEquals(0, tickets(h.reservation.id))
     }
 
     @Test
@@ -415,6 +336,87 @@ class TicketOrderTest : IntegrationTest() {
         assertTrue(payerHash.startsWith("v1:") && unkeyed !in payerHash)
         assertTrue(collectionRequest != com.lishadunka.shared.Hashing.sha256Hex("${order.id}|sandbox|$unkeyed"))
         assertTrue(orderRequest != com.lishadunka.shared.Hashing.sha256Hex("${h.reservation.id}|sandbox|$unkeyed"))
+    }
+
+
+    @Test
+    fun `a provider callback sent with PUT (as MTN does) is handled like one sent with POST`() {
+        val h = held()
+        val order = place(h)
+        sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now().minusSeconds(1))
+        val (headers, body) = sandbox.signedWebhook(WebhookSubject.COLLECTION, order.id, "evt-${UUID.randomUUID()}", Instant.now())
+        mockMvc.put("/api/v1/webhooks/sandbox") {
+            headers.forEach { (k, v) -> header(k, v) }
+            contentType = MediaType.APPLICATION_JSON
+            content = body
+        }.andExpect { status { isOk() } }
+
+        assertEquals(OrderStatus.PAID, orders.viewFor(h.buyer, order.id).status)
+    }
+
+
+    /** Behaves like MTN: callbacks carry no signature, so they only name a request; status comes from queries. */
+    private inner class UnsignedSandbox(private val failQueries: Boolean = false) : com.lishadunka.payments.PaymentProvider by sandbox {
+        val statusQueries = java.util.concurrent.atomic.AtomicInteger()
+        override fun collectionStatus(reference: UUID): com.lishadunka.payments.ProviderStatus {
+            statusQueries.incrementAndGet()
+            if (failQueries) throw com.lishadunka.payments.ProviderOutcomeUnknownException("provider down")
+            return sandbox.collectionStatus(reference)
+        }
+        override fun verifyWebhook(headers: Map<String, String>, body: ByteArray, now: Instant): com.lishadunka.payments.WebhookEvent {
+            val node = tools.jackson.databind.json.JsonMapper.builder().build().readTree(body)
+            return com.lishadunka.payments.WebhookEvent(node.get("eventId").asString(), WebhookSubject.COLLECTION, UUID.fromString(node.get("reference").asString()),
+                com.lishadunka.payments.ProviderStatus.Pending, requiresStatusConfirmation = true)
+        }
+    }
+
+    private fun unsignedWebhooks(provider: UnsignedSandbox) = com.lishadunka.payments.PaymentWebhookService(
+        jdbc, PaymentProviders(listOf(provider)), checkoutService, payoutService, txTemplate, java.time.Clock.systemUTC(), paymentsProperties, refundService,
+    )
+
+    private fun forged(reference: UUID, eventId: String = "evt-${UUID.randomUUID()}") =
+        """{"eventId":"$eventId","reference":"$reference","status":"SUCCEEDED"}""".toByteArray()
+
+    private fun inboxRows(): Int = jdbc.sql("select count(*) from payments.webhook_inbox").query(Int::class.java).single()
+
+    @Test
+    fun `an unsigned callback for a reference we never issued costs no provider call and no inbox row`() {
+        val provider = UnsignedSandbox()
+        val before = inboxRows()
+        val outcome = unsignedWebhooks(provider).receive("sandbox", emptyMap(), forged(UUID.randomUUID()))
+
+        assertEquals(com.lishadunka.payments.WebhookOutcome.UNKNOWN_REFERENCE, outcome)
+        assertEquals(0, provider.statusQueries.get())
+        assertEquals(before, inboxRows())
+    }
+
+    @Test
+    fun `an unsigned callback cannot fail a young payment just because the provider has no record of it yet`() {
+        val h = held()
+        val order = place(h, payer = "0977000007") // our call timed out before reaching the provider: it has no record
+        unsignedWebhooks(UnsignedSandbox()).receive("sandbox", emptyMap(), forged(order.id))
+
+        assertEquals(OrderStatus.PAYMENT_PENDING, orders.viewFor(h.buyer, order.id).status, "only the reconciler, after recheck-after, may conclude it never arrived")
+    }
+
+    @Test
+    fun `a forged callback cannot use up the event id of the genuine one`() {
+        val h = held()
+        val order = place(h)
+        val webhooks = unsignedWebhooks(UnsignedSandbox())
+        webhooks.receive("sandbox", emptyMap(), forged(order.id, eventId = "mtn-like-id"))   // while still pending
+        sandbox.settle(WebhookSubject.COLLECTION, order.id, Instant.now().minusSeconds(1))
+        webhooks.receive("sandbox", emptyMap(), forged(order.id, eventId = "mtn-like-id"))   // the genuine one, same claimed id
+
+        assertEquals(OrderStatus.PAID, orders.viewFor(h.buyer, order.id).status)
+    }
+
+    @Test
+    fun `when the provider cannot be asked, the callback is answered retry-later`() {
+        val h = held()
+        val order = place(h)
+        val ex = assertFailsWith<DomainException> { unsignedWebhooks(UnsignedSandbox(failQueries = true)).receive("sandbox", emptyMap(), forged(order.id)) }
+        assertEquals(ErrorCode.DEPENDENCY_UNAVAILABLE, ex.code)
     }
 
 }

@@ -28,11 +28,25 @@ interface PaymentProvider {
 
     fun payoutStatus(reference: UUID): ProviderStatus
 
+    /** Pays [RefundRequest.amountMinor] back to the payer of an earlier collection. Same outcome rules as a payout. */
+    fun requestRefund(request: RefundRequest): Submission
+
+    fun refundStatus(reference: UUID): ProviderStatus
+
     /** Returns the authenticated event, or throws [WebhookRejectedException]. */
     fun verifyWebhook(headers: Map<String, String>, body: ByteArray, now: Instant): WebhookEvent
 }
 
 data class CollectionRequest(val reference: UUID, val amountMinor: Long, val currency: CurrencyCode, val payer: String, val description: String)
+
+data class RefundRequest(
+    val reference: UUID,
+    val collectionReference: UUID,
+    val amountMinor: Long,
+    val currency: CurrencyCode,
+    val destination: String,
+    val note: String,
+)
 
 data class PayoutRequest(val reference: UUID, val amountMinor: Long, val currency: CurrencyCode, val destination: String, val description: String)
 
@@ -49,7 +63,7 @@ sealed interface ProviderStatus {
     data object NotFound : ProviderStatus
 }
 
-enum class WebhookSubject { COLLECTION, PAYOUT }
+enum class WebhookSubject { COLLECTION, PAYOUT, REFUND }
 
 data class WebhookEvent(
     val eventId: String,

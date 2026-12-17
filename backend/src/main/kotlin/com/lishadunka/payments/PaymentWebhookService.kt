@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 import java.sql.Timestamp
 import java.time.Clock
+import java.time.Instant
 import java.util.HexFormat
 import java.util.UUID
 
@@ -30,6 +31,8 @@ class PaymentWebhookService(
     private val payouts: PayoutService,
     private val tx: TransactionTemplate,
     private val clock: Clock,
+    private val properties: PaymentsProperties,
+    private val refunds: RefundService,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -42,29 +45,63 @@ class PaymentWebhookService(
             log.warn("Rejected {} webhook: {}", providerId, ex.message)
             throw DomainException(ErrorCode.UNAUTHENTICATED, "Webhook could not be authenticated")
         } catch (ex: RuntimeException) {
-            log.warn("Malformed {} webhook", providerId, ex)
+            // The message only: the body is attacker-supplied and is not echoed into logs.
+            log.warn("Malformed {} webhook: {}", providerId, ex.javaClass.simpleName)
             throw DomainException(ErrorCode.VALIDATION_FAILED, "Malformed webhook")
         }
-        // Unsigned-callback providers: trust only what the provider's API confirms.
-        val status = if (event.requiresStatusConfirmation) {
-            when (event.subject) {
-                WebhookSubject.COLLECTION -> provider.collectionStatus(event.reference)
-                WebhookSubject.PAYOUT -> provider.payoutStatus(event.reference)
-            }
+        val (confirmed, status) = if (event.requiresStatusConfirmation) {
+            confirm(provider, providerId, event) ?: return WebhookOutcome.UNKNOWN_REFERENCE
         } else {
-            event.status
+            event to event.status
         }
 
         val outcome = try {
-            applyOnce(providerId, event, status, body)
+            applyOnce(providerId, confirmed, status, body)
         } catch (ex: RuntimeException) {
             // Everything (inbox row, payment state, ticket effects) rolled back. Answer 5xx so the provider retries;
             // a 4xx would tell it to stop, leaving the payment to the reconciler alone.
             log.error("{} webhook {} could not be applied; asking the provider to retry", providerId, event.eventId, ex)
             throw DomainException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Webhook could not be processed; please retry")
         }
-        log.info("{} webhook {} for {} {}: {}", providerId, event.eventId, event.subject, Hashing.sha256Hex(event.reference.toString()).take(8), outcome)
+        log.info("{} webhook {} for {} {}: {}", providerId, confirmed.eventId, event.subject, Hashing.sha256Hex(event.reference.toString()).take(8), outcome)
         return outcome
+    }
+
+    /**
+     * Unsigned callbacks (e.g. MTN) are untrusted: they only name a request. Unknown references are dropped before
+     * any provider call or write; the status comes from the provider's API; "no record" is not treated as failure
+     * while the request is younger than recheck-after (the reconciler decides that later); and the inbox key is
+     * derived from the confirmed state, so a forged callback cannot claim the genuine one's event id.
+     * Returns null for a reference that is not ours with this provider.
+     */
+    private fun confirm(provider: PaymentProvider, providerId: String, event: WebhookEvent): Pair<WebhookEvent, ProviderStatus>? {
+        fun createdIn(table: String): Instant? = jdbc.sql("select created_at from $table where id = :id and provider = :p")
+            .param("id", event.reference).param("p", providerId).query { rs, _ -> rs.getTimestamp(1).toInstant() }.optional().orElse(null)
+        // A transfer callback cannot tell a payout from a refund (both are transfers); our records can.
+        val (subject, createdAt) = when (event.subject) {
+            WebhookSubject.COLLECTION -> createdIn("payments.collections")?.let { WebhookSubject.COLLECTION to it }
+            WebhookSubject.PAYOUT, WebhookSubject.REFUND ->
+                createdIn("payments.payouts")?.let { WebhookSubject.PAYOUT to it } ?: createdIn("payments.refunds")?.let { WebhookSubject.REFUND to it }
+        } ?: return null
+        val queried = try {
+            when (subject) {
+                WebhookSubject.COLLECTION -> provider.collectionStatus(event.reference)
+                WebhookSubject.PAYOUT -> provider.payoutStatus(event.reference)
+                WebhookSubject.REFUND -> provider.refundStatus(event.reference)
+            }
+        } catch (ex: ProviderOutcomeUnknownException) {
+            log.warn("{} status query for a callback failed: {}", providerId, ex.message)
+            throw DomainException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Provider status unavailable; please retry")
+        }
+        val young = createdAt.isAfter(clock.instant().minus(properties.recheckAfter))
+        val status = if (queried == ProviderStatus.NotFound && young) ProviderStatus.Pending else queried
+        val state = when (status) {
+            is ProviderStatus.Succeeded -> "SUCCEEDED:${status.providerReference}"
+            is ProviderStatus.Failed -> "FAILED"
+            ProviderStatus.NotFound -> "NOT_FOUND"
+            ProviderStatus.Pending -> "PENDING:${UUID.randomUUID()}" // nothing to deduplicate: applying Pending is a no-op
+        }
+        return event.copy(eventId = "confirmed:$subject:${event.reference}:$state", subject = subject, status = status) to status
     }
 
     private fun applyOnce(providerId: String, event: WebhookEvent, status: ProviderStatus, body: ByteArray): WebhookOutcome =
@@ -76,6 +113,7 @@ class PaymentWebhookService(
             val applied = when (event.subject) {
                 WebhookSubject.COLLECTION -> checkout.apply(event.reference, status)
                 WebhookSubject.PAYOUT -> payouts.apply(event.reference, status)
+                WebhookSubject.REFUND -> refunds.apply(event.reference, status)
             }
             if (applied == null) WebhookOutcome.UNKNOWN_REFERENCE else WebhookOutcome.APPLIED
         })
@@ -99,11 +137,12 @@ class PaymentReconciler(
     private val payouts: PayoutService,
     private val properties: PaymentsProperties,
     private val clock: Clock,
+    private val refunds: RefundService,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
     @Scheduled(fixedDelayString = "\${lisha.payments.reconcile-interval-ms:60000}", initialDelayString = "\${lisha.payments.reconcile-interval-ms:60000}")
-    fun reconcile(): Int = reconcileCollections() + reconcilePayouts()
+    fun reconcile(): Int = reconcileCollections() + reconcilePayouts() + reconcileRefunds()
 
     fun reconcileCollections(): Int = due(COLLECTIONS, "('INITIATED', 'PENDING', 'UNKNOWN')").count { (id, providerId) ->
         resolve(COLLECTIONS, id, providerId) { provider -> checkout.apply(id, provider.collectionStatus(id)) }
@@ -113,9 +152,14 @@ class PaymentReconciler(
         resolve(PAYOUTS, id, providerId) { provider -> payouts.apply(id, provider.payoutStatus(id)) }
     }
 
+    fun reconcileRefunds(): Int = due(REFUNDS, "('SUBMITTING', 'SUBMITTED', 'UNKNOWN')").count { (id, providerId) ->
+        resolve(REFUNDS, id, providerId) { provider -> refunds.apply(id, provider.refundStatus(id)) }
+    }
+
     private companion object {
         const val COLLECTIONS = "payments.collections"
         const val PAYOUTS = "payments.payouts"
+        const val REFUNDS = "payments.refunds"
     }
 
     private fun due(table: String, statuses: String): List<Pair<UUID, String>> =

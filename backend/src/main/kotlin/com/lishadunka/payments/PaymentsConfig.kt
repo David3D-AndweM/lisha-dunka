@@ -1,5 +1,7 @@
 package com.lishadunka.payments
 
+import com.lishadunka.payments.mtn.MtnMomoProperties
+import com.lishadunka.payments.mtn.MtnMomoProvider
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.context.annotation.Bean
@@ -27,6 +29,8 @@ data class PaymentsProperties(
      */
     val payoutMinimums: Map<String, Long> = emptyMap(),
     val sandbox: Sandbox = Sandbox(),
+    /** MTN MoMo direct integration (D-05). Off until MTN credentials and go-live approval exist. */
+    val mtn: MtnMomoProperties = MtnMomoProperties(),
 ) {
     data class Sandbox(val enabled: Boolean = false, val webhookSecret: String = "")
 }
@@ -115,6 +119,10 @@ class PaymentsConfig {
             if (properties.sandbox.enabled) {
                 log.warn("SANDBOX PAYMENT PROVIDER ENABLED. No real money moves. Never enable this where real users pay.")
                 add(SandboxPaymentProvider(properties.sandbox.webhookSecret, properties.webhookTolerance))
+            }
+            if (properties.mtn.enabled) {
+                log.info("MTN MoMo enabled for target environment {}", properties.mtn.targetEnvironment)
+                add(MtnMomoProvider(properties.mtn))
             }
         }
         return PaymentProviders(providers)

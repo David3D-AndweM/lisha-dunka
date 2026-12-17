@@ -1,6 +1,8 @@
 package com.lishadunka.payments
 
 import com.lishadunka.shared.CurrencyCode
+import org.junit.jupiter.api.Assumptions.assumeFalse
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -29,6 +31,14 @@ abstract class PaymentProviderContract {
         fun callback(subject: WebhookSubject, reference: UUID, at: Instant): Pair<Map<String, String>, ByteArray>
         /** Longest clock difference the adapter tolerates on a callback. */
         val callbackTolerance: Duration
+        /**
+         * False for providers whose callbacks carry no verifiable signature (e.g. MTN MoMo). Their callbacks may only
+         * prompt a status query: the signature tests do not apply, and the adapter must mark every event as needing
+         * confirmation instead.
+         */
+        val signsCallbacks: Boolean get() = true
+        /** A literal amount in the callback body that tampering can change, e.g. "2500" or "25.00". */
+        val amountInCallback: String get() = "2500"
     }
 
     protected abstract fun harness(): Harness
@@ -80,6 +90,17 @@ abstract class PaymentProviderContract {
     }
 
     @Test
+    fun `an unsigned callback can only prompt a status query, never settle a payment by itself`() {
+        assumeFalse(h.signsCallbacks, "applies to providers without callback signatures")
+        val (reference, _) = collect()
+        h.completeCollection(reference)
+        val (headers, body) = h.callback(WebhookSubject.COLLECTION, reference, now)
+        val event = h.provider.verifyWebhook(headers, body, now)
+        assertEquals(reference, event.reference)
+        assertTrue(event.requiresStatusConfirmation, "the core must confirm with the provider's API")
+    }
+
+    @Test
     fun `a genuine callback is accepted and names the request it is about`() {
         val (reference, _) = collect()
         h.completeCollection(reference)
@@ -92,16 +113,18 @@ abstract class PaymentProviderContract {
 
     @Test
     fun `a callback whose body was altered is refused`() {
+        assumeTrue(h.signsCallbacks, "applies to providers that sign callbacks")
         val (reference, _) = collect()
         h.completeCollection(reference)
         val (headers, body) = h.callback(WebhookSubject.COLLECTION, reference, now)
-        val tampered = String(body).replace("2500", "2501").toByteArray()
+        val tampered = String(body).replace(h.amountInCallback, h.amountInCallback.dropLast(1) + "9").toByteArray()
         check(!tampered.contentEquals(body)) { "harness callback must contain the amount" }
         assertFailsWith<WebhookRejectedException> { h.provider.verifyWebhook(headers, tampered, now) }
     }
 
     @Test
     fun `an unsigned callback is refused`() {
+        assumeTrue(h.signsCallbacks, "applies to providers that sign callbacks")
         val (reference, _) = collect()
         val (_, body) = h.callback(WebhookSubject.COLLECTION, reference, now)
         assertFailsWith<WebhookRejectedException> { h.provider.verifyWebhook(emptyMap(), body, now) }
@@ -109,6 +132,7 @@ abstract class PaymentProviderContract {
 
     @Test
     fun `a replayed old callback is refused`() {
+        assumeTrue(h.signsCallbacks, "applies to providers that sign callbacks")
         val (reference, _) = collect()
         val sentAt = now.minus(h.callbackTolerance).minusSeconds(60)
         val (headers, body) = h.callback(WebhookSubject.COLLECTION, reference, sentAt)

@@ -215,6 +215,16 @@
           "approve": {
             "type": "boolean"
           },
+          "taxResidency": {
+            "enum": [
+              "RESIDENT",
+              "NON_RESIDENT"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "verificationRef": {
             "maxLength": 200,
             "minLength": 0,
@@ -1133,6 +1143,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "netMinor": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "partyId": {
             "format": "uuid",
             "type": "string"
@@ -1149,6 +1166,13 @@
               "REJECTED"
             ],
             "type": "string"
+          },
+          "withholdingMinor": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1598,6 +1622,114 @@
           "releaseTitle",
           "territories",
           "title"
+        ],
+        "type": "object"
+      },
+      "RefundDecisionRequest": {
+        "properties": {
+          "approve": {
+            "type": "boolean"
+          },
+          "note": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "approve",
+          "note"
+        ],
+        "type": "object"
+      },
+      "RefundReproposeRequest": {
+        "properties": {
+          "note": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "RefundView": {
+        "properties": {
+          "amountMinor": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "attempt": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "collectionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "decisionNote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failureReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "UNDERPAYMENT",
+              "OVERPAYMENT_EXCESS",
+              "LATE_NO_STOCK"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PROPOSED",
+              "REJECTED",
+              "SUBMITTING",
+              "SUBMITTED",
+              "UNKNOWN",
+              "SUCCEEDED",
+              "FAILED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "amountMinor",
+          "attempt",
+          "collectionId",
+          "createdAt",
+          "currency",
+          "id",
+          "note",
+          "provider",
+          "reason",
+          "status"
         ],
         "type": "object"
       },
@@ -2712,6 +2844,8 @@
               "PAYMENT_PENDING",
               "PAID",
               "PAYMENT_FAILED",
+              "REFUND_PENDING",
+              "REFUNDED",
               "LATE_PAYMENT_REVIEW",
               "AMOUNT_REVIEW"
             ],
@@ -3694,6 +3828,190 @@
         },
         "tags": [
           "ticketing-controller"
+        ]
+      }
+    },
+    "/api/v1/finance/refunds": {
+      "get": {
+        "operationId": "list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "PROPOSED",
+                "REJECTED",
+                "SUBMITTING",
+                "SUBMITTED",
+                "UNKNOWN",
+                "SUCCEEDED",
+                "FAILED"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RefundView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Server error"
+          }
+        },
+        "tags": [
+          "refunds-controller"
+        ]
+      }
+    },
+    "/api/v1/finance/refunds/{id}/decision": {
+      "post": {
+        "operationId": "decide_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Server error"
+          }
+        },
+        "tags": [
+          "refunds-controller"
+        ]
+      }
+    },
+    "/api/v1/finance/refunds/{id}/repropose": {
+      "post": {
+        "operationId": "repropose",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundReproposeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Server error"
+          }
+        },
+        "tags": [
+          "refunds-controller"
         ]
       }
     },
@@ -6876,6 +7194,65 @@
     "/api/v1/webhooks/{provider}": {
       "post": {
         "operationId": "webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "format": "byte",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Server error"
+          }
+        },
+        "tags": [
+          "payments-controller"
+        ]
+      },
+      "put": {
+        "operationId": "webhook_1",
         "parameters": [
           {
             "in": "path",

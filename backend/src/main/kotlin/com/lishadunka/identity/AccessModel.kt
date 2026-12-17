@@ -34,6 +34,10 @@ enum class Permission {
     MANAGE_PAYOUTS,
     APPROVE_PAYOUTS,
     MANAGE_CHARTS,
+    /** Schedules tax rates (ADR 0003). */
+    MANAGE_TAX,
+    /** Reviews proposed refunds and approves or rejects them (ADR 0003, BP-10). */
+    MANAGE_REFUNDS,
 }
 
 /**
@@ -48,9 +52,9 @@ enum class Role(val resourceType: ResourceType, val permissions: Set<Permission>
     ORGANIZER_STAFF(ResourceType.ORGANIZER, setOf(Permission.CHECK_IN_TICKETS)),
     CONTENT_REVIEWER(ResourceType.PLATFORM, setOf(Permission.REVIEW_CATALOGUE)),
     RIGHTS_REVIEWER(ResourceType.PLATFORM, setOf(Permission.APPROVE_RIGHTS)),
-    FINANCE_OPERATOR(ResourceType.PLATFORM, setOf(Permission.POST_JOURNAL, Permission.CALCULATE_ROYALTIES, Permission.MANAGE_PAYOUTS)),
+    FINANCE_OPERATOR(ResourceType.PLATFORM, setOf(Permission.POST_JOURNAL, Permission.CALCULATE_ROYALTIES, Permission.MANAGE_PAYOUTS, Permission.MANAGE_REFUNDS)),
     /** Approves royalty policies and finalizes runs; the database also forbids approving one's own run. */
-    FINANCE_CONTROLLER(ResourceType.PLATFORM, setOf(Permission.APPROVE_ROYALTIES, Permission.MANAGE_PRICING, Permission.CLOSE_REVENUE, Permission.APPROVE_PAYOUTS)),
+    FINANCE_CONTROLLER(ResourceType.PLATFORM, setOf(Permission.APPROVE_ROYALTIES, Permission.MANAGE_PRICING, Permission.CLOSE_REVENUE, Permission.APPROVE_PAYOUTS, Permission.MANAGE_TAX)),
     INTEGRITY_OWNER(ResourceType.PLATFORM, setOf(Permission.MANAGE_STREAM_POLICY)),
     /** Owns published chart methodology (BP-11). */
     PRODUCT_OWNER(ResourceType.PLATFORM, setOf(Permission.MANAGE_CHARTS)),

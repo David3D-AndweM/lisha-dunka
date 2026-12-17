@@ -7,6 +7,9 @@ import com.lishadunka.payments.CollectionPurpose
 import com.lishadunka.payments.CollectionSettled
 import com.lishadunka.payments.CollectionStatus
 import com.lishadunka.payments.PaymentFingerprints
+import com.lishadunka.payments.RefundReason
+import com.lishadunka.payments.RefundService
+import com.lishadunka.payments.RefundSettled
 import com.lishadunka.shared.CurrencyCode
 import com.lishadunka.shared.DomainException
 import com.lishadunka.shared.ErrorCode
@@ -21,16 +24,21 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
+import java.math.BigDecimal
+import java.time.Clock
+import java.util.Currency
 import java.util.UUID
 
 /**
  * - PAYMENT_PENDING: waiting for the provider.
- * - PAID: tickets issued.
+ * - PAID: tickets issued (an overpayment's excess may be being refunded).
  * - PAYMENT_FAILED: no money moved; the stock was returned.
- * - LATE_PAYMENT_REVIEW: money moved but the hold had already lapsed, so no tickets (BP-10: refund or manual review).
- * - AMOUNT_REVIEW: the provider reported a different amount; no tickets until finance resolves it.
+ * - REFUND_PENDING: money arrived but the order cannot be fulfilled (underpaid, or paid late with the seats gone);
+ *   a full refund is proposed for finance to decide (ADR 0003).
+ * - REFUNDED: that refund was paid back.
+ * - LATE_PAYMENT_REVIEW, AMOUNT_REVIEW: earlier review states; no longer produced, kept for historical orders.
  */
-enum class OrderStatus { PAYMENT_PENDING, PAID, PAYMENT_FAILED, LATE_PAYMENT_REVIEW, AMOUNT_REVIEW }
+enum class OrderStatus { PAYMENT_PENDING, PAID, PAYMENT_FAILED, REFUND_PENDING, REFUNDED, LATE_PAYMENT_REVIEW, AMOUNT_REVIEW }
 
 data class TicketOrder(
     val id: UUID,
@@ -56,6 +64,8 @@ class OrderService(
     private val fingerprints: PaymentFingerprints,
     private val audit: AuditLog,
     private val tx: TransactionTemplate,
+    private val refunds: RefundService,
+    private val clock: Clock,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -86,39 +96,73 @@ class OrderService(
     @Transactional(propagation = Propagation.MANDATORY)
     fun onCollectionSettled(event: CollectionSettled) {
         if (event.purpose != CollectionPurpose.TICKET_ORDER) return
-        val (status, reservationId) = jdbc.sql("select status, reservation_id from ticketing.orders where id = :id for update")
-            .param("id", event.collectionId)
-            .query { rs, _ -> OrderStatus.valueOf(rs.getString(1)) to rs.getObject(2, UUID::class.java) }
-            .optional().orElse(null)
-            ?: return log.error("Collection {} settled for a ticket order that does not exist", event.collectionId)
+        val order = locked(event.collectionId) ?: return log.error("Collection {} settled for a ticket order that does not exist", event.collectionId)
+        if (order.status !in OPEN) return // already decided; a repeated or out-of-order event changes nothing
 
         when (event.status) {
-            CollectionStatus.SUCCEEDED -> paid(event.collectionId, status, reservationId)
-            CollectionStatus.FAILED -> if (status == OrderStatus.PAYMENT_PENDING) {
-                reservations.release(reservationId)
-                setStatus(event.collectionId, OrderStatus.PAYMENT_FAILED, event.reason)
+            CollectionStatus.SUCCEEDED -> fulfil(order, collectedMinor = order.amountMinor)
+            CollectionStatus.FAILED -> if (order.status == OrderStatus.PAYMENT_PENDING) {
+                reservations.release(order.reservationId)
+                setStatus(order.id, OrderStatus.PAYMENT_FAILED, event.reason)
             }
-            CollectionStatus.AMOUNT_MISMATCH -> if (status == OrderStatus.PAYMENT_PENDING || status == OrderStatus.PAYMENT_FAILED) {
-                // The provider's figures stay in the payment record and audit log; the buyer sees a plain status.
-                setStatus(event.collectionId, OrderStatus.AMOUNT_REVIEW, "Your payment is being reviewed")
-            }
+            CollectionStatus.AMOUNT_MISMATCH -> mismatch(order, requireNotNull(event.collectedMinor), requireNotNull(event.collectedCurrency))
             CollectionStatus.INITIATED, CollectionStatus.PENDING, CollectionStatus.UNKNOWN -> Unit // not final states; never published
         }
     }
 
-    private fun paid(orderId: UUID, status: OrderStatus, reservationId: UUID) {
-        val late = when (status) {
-            OrderStatus.PAYMENT_PENDING -> reservations.confirmIfHeld(reservationId) == null
-            // The provider is authoritative about money: a success after a failure means paid, but the stock is gone.
-            OrderStatus.PAYMENT_FAILED -> true
-            OrderStatus.PAID, OrderStatus.LATE_PAYMENT_REVIEW, OrderStatus.AMOUNT_REVIEW -> return
+    /** A full refund of an unfulfilled order was paid back (or failed, in which case finance proposes it again). */
+    @EventListener
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun onRefundSettled(event: RefundSettled) {
+        if (event.purpose != CollectionPurpose.TICKET_ORDER || !event.succeeded) return
+        if (event.reason == RefundReason.OVERPAYMENT_EXCESS) return // the order itself was fulfilled
+        jdbc.sql("update ticketing.orders set status = 'REFUNDED', updated_at = now() where id = :id and status = 'REFUND_PENDING'")
+            .param("id", event.collectionId).update()
+    }
+
+    private data class OpenOrder(val id: UUID, val reservationId: UUID, val amountMinor: Long, val currency: String, val status: OrderStatus)
+
+    private fun locked(orderId: UUID): OpenOrder? =
+        jdbc.sql("select id, reservation_id, amount_minor, currency, status from ticketing.orders where id = :id for update").param("id", orderId)
+            .query { rs, _ ->
+                OpenOrder(rs.getObject(1, UUID::class.java), rs.getObject(2, UUID::class.java), rs.getLong(3), rs.getString(4).trim(), OrderStatus.valueOf(rs.getString(5)))
+            }
+            .optional().orElse(null)
+
+    /**
+     * Money for at least the order total arrived. A late payment is valid (ADR 0003): issue the tickets if the seats
+     * can still be had, otherwise propose a full refund. Returns true if tickets were issued.
+     */
+    private fun fulfil(order: OpenOrder, collectedMinor: Long): Boolean {
+        val codes = reservations.confirmIfHeld(order.reservationId) ?: reservations.confirmLate(order.reservationId)
+        if (codes == null) {
+            setStatus(order.id, OrderStatus.REFUND_PENDING, "The tickets sold out before your payment arrived; it will be refunded")
+            refunds.propose(order.id, RefundReason.LATE_NO_STOCK, collectedMinor,
+                "Refund for order ${short(order.id)}: sold out before your payment of ${money(collectedMinor, order.currency)} arrived")
+            audit.succeeded(null, "TICKET_ORDER_LATE_NO_STOCK", "TICKET_ORDER", order.id.toString(), "full refund proposed")
+            return false
         }
-        if (late) {
-            setStatus(orderId, OrderStatus.LATE_PAYMENT_REVIEW, "payment confirmed after the reservation lapsed")
-            audit.succeeded(null, "TICKET_ORDER_LATE_PAYMENT", "TICKET_ORDER", orderId.toString(), "needs refund or manual review")
-        } else {
-            setStatus(orderId, OrderStatus.PAID, null)
+        setStatus(order.id, OrderStatus.PAID, null)
+        checkout.recognizeTicketSale(order.id, CurrencyCode.of(order.currency), order.amountMinor, clock.instant())
+        return true
+    }
+
+    /** ADR 0003: less than due → nothing issued, everything refunded; more than due → tickets issued, the excess refunded. */
+    private fun mismatch(order: OpenOrder, collectedMinor: Long, collectedCurrency: String) {
+        val comparable = collectedCurrency == order.currency
+        if (comparable && collectedMinor > order.amountMinor) {
+            val issued = fulfil(order, collectedMinor)
+            if (issued) {
+                refunds.propose(order.id, RefundReason.OVERPAYMENT_EXCESS, collectedMinor - order.amountMinor,
+                    "Overpayment refund for order ${short(order.id)}: paid ${money(collectedMinor, order.currency)}, due ${money(order.amountMinor, order.currency)}")
+            }
+            return
         }
+        if (order.status == OrderStatus.PAYMENT_PENDING) reservations.release(order.reservationId)
+        setStatus(order.id, OrderStatus.REFUND_PENDING, "Your payment did not match the amount due and will be refunded")
+        refunds.propose(order.id, RefundReason.UNDERPAYMENT, collectedMinor,
+            "Refund for order ${short(order.id)}: paid ${money(collectedMinor, collectedCurrency)}, due ${money(order.amountMinor, order.currency)}")
+        audit.succeeded(null, "TICKET_ORDER_UNDERPAID", "TICKET_ORDER", order.id.toString(), "full refund proposed")
     }
 
     private sealed interface Placed {
@@ -155,7 +199,7 @@ class OrderService(
             .update()
         audit.succeeded(actor.accountId, "PLACE_TICKET_ORDER", "TICKET_ORDER", orderId.toString())
         if (free) {
-            requireNotNull(reservations.confirmIfHeld(reservationId)) { "a hold locked as valid must confirm" }
+            requireNotNull(reservations.confirmIfHeld(reservationId)) { "a hold locked as valid must confirm" } // free: no VAT
             setStatus(orderId, OrderStatus.PAID, null)
             return Placed.Settled(orderId)
         }
@@ -188,4 +232,17 @@ class OrderService(
             .param("r", order.reservationId).query(String::class.java).list().filterNotNull()
         return order.copy(ticketCodes = codes)
     }
+
+    private companion object {
+        val OPEN = setOf(OrderStatus.PAYMENT_PENDING, OrderStatus.PAYMENT_FAILED)
+
+        fun short(id: UUID) = id.toString().take(8)
+
+        /** "K500.00" for kwacha, "USD 5.00" otherwise; minor units of the currency. */
+        fun money(minor: Long, currency: String): String {
+            val amount = BigDecimal.valueOf(minor, Currency.getInstance(currency).defaultFractionDigits).toPlainString()
+            return if (currency == "ZMW") "K$amount" else "$currency $amount"
+        }
+    }
+
 }

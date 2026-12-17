@@ -53,6 +53,10 @@
     --color-copper-strong: oklch(76% 0.12 58);
     --color-copper-hover: oklch(82% 0.11 60);
     --color-on-copper: oklch(18% 0.02 165);
+    /* The light-mode danger and success inks are far too dark on these surfaces (2.8:1 and 2.1:1); these are 6.5:1
+       and 6.8:1 against the raised surface, so error and success text stays readable (WCAG AA needs 4.5:1). */
+    --color-danger: oklch(72% 0.16 28);
+    --color-malachite: oklch(70% 0.12 165);
     --shadow-raised: 0 12px 32px -18px oklch(0% 0 0 / 0.6);
   }
 }
@@ -67,6 +71,8 @@
   --color-copper-strong: oklch(76% 0.12 58);
   --color-copper-hover: oklch(82% 0.11 60);
   --color-on-copper: oklch(18% 0.02 165);
+  --color-danger: oklch(72% 0.16 28);
+  --color-malachite: oklch(70% 0.12 165);
 }
 
 @media (prefers-reduced-motion: reduce) {

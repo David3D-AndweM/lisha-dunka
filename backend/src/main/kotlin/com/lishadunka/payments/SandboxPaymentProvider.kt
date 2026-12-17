@@ -30,6 +30,13 @@ class SandboxPaymentProvider(private val webhookSecret: String, private val tole
 
     private val collections = ConcurrentHashMap<UUID, Record>()
     private val payouts = ConcurrentHashMap<UUID, Record>()
+    private val refunds = ConcurrentHashMap<UUID, Record>()
+
+    private fun store(subject: WebhookSubject) = when (subject) {
+        WebhookSubject.COLLECTION -> collections
+        WebhookSubject.PAYOUT -> payouts
+        WebhookSubject.REFUND -> refunds
+    }
     private val json = JsonMapper.builder().build()
 
     init {
@@ -43,6 +50,10 @@ class SandboxPaymentProvider(private val webhookSecret: String, private val tole
     override fun requestPayout(request: PayoutRequest) = submit(payouts, request.reference, request.amountMinor, request.currency, request.destination)
 
     override fun payoutStatus(reference: UUID): ProviderStatus = payouts[reference]?.status ?: ProviderStatus.NotFound
+
+    override fun requestRefund(request: RefundRequest) = submit(refunds, request.reference, request.amountMinor, request.currency, request.destination)
+
+    override fun refundStatus(reference: UUID): ProviderStatus = refunds[reference]?.status ?: ProviderStatus.NotFound
 
     private fun submit(store: ConcurrentHashMap<UUID, Record>, reference: UUID, amount: Long, currency: CurrencyCode, party: String): Submission {
         store[reference]?.let { return Submission.Accepted("sbx-$reference") } // idempotent on our reference
@@ -62,7 +73,7 @@ class SandboxPaymentProvider(private val webhookSecret: String, private val tole
 
     /** Simulates the provider completing a request. [amountMinor] lets tests simulate a provider reporting a different amount. */
     fun settle(subject: WebhookSubject, reference: UUID, at: Instant, amountMinor: Long? = null): ProviderStatus.Succeeded {
-        val store = if (subject == WebhookSubject.COLLECTION) collections else payouts
+        val store = store(subject)
         val record = requireNotNull(store[reference]) { "sandbox has no request $reference" }
         val succeeded = ProviderStatus.Succeeded("sbx-$reference", amountMinor ?: record.amountMinor, record.currency, at)
         store[reference] = record.copy(status = succeeded)
@@ -70,13 +81,12 @@ class SandboxPaymentProvider(private val webhookSecret: String, private val tole
     }
 
     fun fail(subject: WebhookSubject, reference: UUID, reason: String) {
-        val store = if (subject == WebhookSubject.COLLECTION) collections else payouts
-        store.computeIfPresent(reference) { _, r -> r.copy(status = ProviderStatus.Failed(reason)) }
+        store(subject).computeIfPresent(reference) { _, r -> r.copy(status = ProviderStatus.Failed(reason)) }
     }
 
     /** Builds a signed callback for the current provider-side state of [reference]. */
     fun signedWebhook(subject: WebhookSubject, reference: UUID, eventId: String, timestamp: Instant): Pair<Map<String, String>, ByteArray> {
-        val status = (if (subject == WebhookSubject.COLLECTION) collectionStatus(reference) else payoutStatus(reference))
+        val status = store(subject)[reference]?.status ?: ProviderStatus.NotFound
         val body = json.writeValueAsBytes(
             buildMap {
                 put("eventId", eventId); put("subject", subject.name); put("reference", reference.toString())

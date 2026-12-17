@@ -70,6 +70,20 @@ class CheckoutAndWebhookTest : IntegrationTest() {
     }
 
     @Test
+    fun `a subscription payment books the VAT it contains (16 percent, price VAT-inclusive)`() {
+        val user = actorOf(newUser())
+        val started = checkout.checkout(user, plan(), "sandbox", "0977000000", "chk-${UUID.randomUUID()}")
+        sandbox.settle(WebhookSubject.COLLECTION, started.id, Instant.now().minusSeconds(1))
+        val (headers, body) = sandbox.signedWebhook(WebhookSubject.COLLECTION, started.id, "evt-${UUID.randomUUID()}", Instant.now())
+        postWebhook(headers, body).andExpect { status { isOk() } }
+
+        val (gross, tax) = jdbc.sql("select gross_minor, tax_minor from monetization.revenue_entries where provider_reference = :r")
+            .param("r", "sbx-${started.id}").query { rs, _ -> rs.getLong(1) to rs.getLong(2) }.single()
+        assertEquals(9_900, gross)
+        assertEquals(1_366, tax, "9900 - round(9900 / 1.16)")
+    }
+
+    @Test
     fun `forged, stale and unknown-provider webhooks are refused`() {
         val started = checkout.checkout(actorOf(newUser()), plan(), "sandbox", "0977000001", "chk-${UUID.randomUUID()}")
         sandbox.settle(WebhookSubject.COLLECTION, started.id, Instant.now())

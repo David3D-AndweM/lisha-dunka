@@ -21,7 +21,9 @@ export function useFormAction<T>(action: FormAction<T>) {
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    // The submitter carries the button's own name and value (e.g. approve/decline), as a native submit would.
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const data = new FormData(event.currentTarget, submitter instanceof HTMLElement ? submitter : null);
     startTransition(() => dispatch(data));
   }
 

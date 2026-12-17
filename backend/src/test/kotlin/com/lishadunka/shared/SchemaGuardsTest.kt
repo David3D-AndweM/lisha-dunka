@@ -6,6 +6,8 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /**
  * Invariants the database enforces on its own, so a bug in (or a bypass of) the services cannot violate them.
@@ -158,6 +160,30 @@ class SchemaGuardsTest : IntegrationTest() {
         assertEquals("scrubbed:unkeyed" to "scrubbed:unkeyed", hashes(legacy))
         assertEquals("v1:" + "a".repeat(64) to "r", hashes(keyed))
         assertEquals("scrubbed:unkeyed", jdbc.sql("select destination_hash from payments.beneficiaries where id = :id").param("id", beneficiary).query(String::class.java).single())
+    }
+
+
+    @Test
+    fun `every table the reconciler sweeps has an index for its unresolved rows`() {
+        // The sweep runs every minute over each table; without these it degrades into repeated sequential scans.
+        val expected = mapOf(
+            "payments.collections" to "ix_collections_unresolved",
+            "payments.payouts" to "ix_payouts_unresolved",
+            "payments.refunds" to "ix_refunds_unresolved",
+        )
+        expected.forEach { (table, index) ->
+            val definition = jdbc.sql("select indexdef from pg_indexes where schemaname = :s and tablename = :t and indexname = :i")
+                .param("s", table.substringBefore('.')).param("t", table.substringAfter('.')).param("i", index)
+                .query(String::class.java).optional().orElse(null)
+            assertNotNull(definition, "$table has no $index")
+            assertTrue("updated_at" in definition && "WHERE" in definition.uppercase(), "$index must be a partial index on updated_at: $definition")
+        }
+    }
+
+    @Test
+    fun `a payout's net and withholding always add up to the gross that left the payee's balance`() {
+        val exists = jdbc.sql("select count(*) from pg_constraint where conname = 'ck_payout_net' and convalidated").query(Int::class.java).single()
+        assertEquals(1, exists, "ck_payout_net must exist and be validated")
     }
 
 }

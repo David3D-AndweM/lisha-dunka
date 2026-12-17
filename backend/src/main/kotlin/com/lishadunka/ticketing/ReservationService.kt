@@ -23,8 +23,8 @@ import java.util.UUID
 @ConfigurationProperties("lisha.ticketing")
 data class TicketingProperties(
     val reservationTtl: Duration = Duration.ofMinutes(10),
-    /** How long a hold is kept once the buyer has started paying (mobile-money approval can take minutes). */
-    val paymentWindow: Duration = Duration.ofMinutes(15),
+    /** How long a hold is kept once the buyer has started paying (a slow mobile-money approval can take many minutes). */
+    val paymentWindow: Duration = Duration.ofMinutes(30),
     val expirySweepIntervalMs: Long = 30_000,
 )
 
@@ -152,6 +152,32 @@ class ReservationService(
             status == ReservationStatus.RELEASED || !clock.instant().isBefore(expiresAt) -> return null
         }
 
+        return issue(reservationId, quantity)
+    }
+
+    /**
+     * For a payment that is valid but late (ADR 0003): issue the tickets if the seats can still be had. A hold that
+     * expired but was not yet swept still owns its seats; a released one takes them again only if enough remain,
+     * in one guarded update, so nothing is oversold. Returns the codes, or null if the seats are gone.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun confirmLate(reservationId: UUID): List<String>? {
+        val (status, quantity, typeId) = jdbc.sql("select status, quantity, ticket_type_id from ticketing.reservations where id = :id for update")
+            .param("id", reservationId)
+            .query { rs, _ -> Triple(ReservationStatus.valueOf(rs.getString(1)), rs.getInt(2), rs.getObject(3, UUID::class.java)) }
+            .optional().orElseThrow { NotFoundException("Reservation") }
+        return when (status) {
+            ReservationStatus.CONFIRMED -> ticketCodes(reservationId)
+            ReservationStatus.HELD -> issue(reservationId, quantity) // its seats were never returned
+            ReservationStatus.RELEASED -> {
+                val taken = jdbc.sql("update ticketing.ticket_types set available = available - :q where id = :t and available >= :q")
+                    .param("q", quantity).param("t", typeId).update()
+                if (taken == 1) issue(reservationId, quantity) else null
+            }
+        }
+    }
+
+    private fun issue(reservationId: UUID, quantity: Int): List<String> {
         jdbc.sql("update ticketing.reservations set status = 'CONFIRMED', closed_at = now() where id = :id").param("id", reservationId).update()
         repeat(quantity) {
             jdbc.sql("insert into ticketing.tickets (id, reservation_id, ticket_type_id, code) select :id, r.id, r.ticket_type_id, :code from ticketing.reservations r where r.id = :r")

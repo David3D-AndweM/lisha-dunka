@@ -8,6 +8,7 @@ import com.lishadunka.payments.CollectionView
 import com.lishadunka.payments.PaymentWebhookService
 import com.lishadunka.payments.PayoutService
 import com.lishadunka.payments.PayoutView
+import com.lishadunka.payments.TaxResidency
 import com.lishadunka.payments.WebhookOutcome
 import com.lishadunka.shared.CurrencyCode
 import com.lishadunka.shared.IDEMPOTENCY_KEY_HEADER
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestMethod
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import java.util.UUID
@@ -41,7 +43,12 @@ data class RegisterBeneficiaryRequest(
     @field:NotBlank @field:Size(max = 40) val destination: String,
 )
 
-data class BeneficiaryDecisionRequest(val approve: Boolean, @field:NotBlank @field:Size(max = 200) val verificationRef: String)
+data class BeneficiaryDecisionRequest(
+    val approve: Boolean,
+    @field:NotBlank @field:Size(max = 200) val verificationRef: String,
+    /** Required to approve (ADR 0003): it selects the withholding rate. */
+    val taxResidency: TaxResidency? = null,
+)
 data class PayoutRequestBody(val partyId: UUID, @field:Pattern(regexp = "^[A-Z]{3}$") val currency: String, @field:Min(1) val amountMinor: Long)
 data class PayoutReviewRequest(val approve: Boolean, @field:NotBlank @field:Size(max = 1000) val reason: String)
 data class WebhookResponse(val outcome: WebhookOutcome)
@@ -63,8 +70,11 @@ class PaymentsController(
     @GetMapping("/checkouts/{id}")
     fun checkoutStatus(actor: Actor, @PathVariable id: UUID): CollectionView = checkout.viewFor(actor, id)
 
-    /** Authenticated by the provider's signature, not by a user token (see SecurityConfig). Raw bytes are verified. */
-    @PostMapping("/webhooks/{provider}")
+    /**
+     * Authenticated by the provider's signature, not by a user token (see SecurityConfig). Raw bytes are verified.
+     * Providers without signatures (MTN) only prompt a status query. PUT is accepted because MTN may send callbacks with it.
+     */
+    @RequestMapping("/webhooks/{provider}", method = [RequestMethod.POST, RequestMethod.PUT])
     fun webhook(@PathVariable provider: String, @RequestHeader headers: Map<String, String>, @RequestBody body: ByteArray) =
         WebhookResponse(webhooks.receive(provider, headers, body))
 
@@ -75,7 +85,7 @@ class PaymentsController(
 
     @PostMapping("/beneficiaries/{id}/verification")
     fun verifyBeneficiary(actor: Actor, @PathVariable id: UUID, @Valid @RequestBody body: BeneficiaryDecisionRequest): BeneficiaryView =
-        beneficiaries.decide(actor, id, body.approve, body.verificationRef)
+        beneficiaries.decide(actor, id, body.approve, body.verificationRef, body.taxResidency)
 
     @PostMapping("/payouts")
     @ResponseStatus(HttpStatus.CREATED)

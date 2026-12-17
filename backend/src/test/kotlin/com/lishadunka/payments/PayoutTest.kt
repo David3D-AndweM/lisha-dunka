@@ -42,7 +42,7 @@ class PayoutTest : IntegrationTest() {
     private data class Payee(val actor: Actor, val partyId: UUID)
 
     /** A payee whose party is owed [owed] ngwee, with a verified beneficiary whose destination ends in [lastDigit]. */
-    private fun payee(owed: Long = 100_000, lastDigit: Char = '0'): Payee {
+    private fun payee(owed: Long = 100_000, lastDigit: Char = '0', residency: TaxResidency = TaxResidency.RESIDENT): Payee {
         val actor = actorOf(newUser())
         val party = rights.createParty(actor, "Payee", linkToSelf = true)
         val expense = ledger.openOrGet("ROYALTY_EXPENSE:ZMW", "ROYALTY_EXPENSE:ZMW", AccountType.EXPENSE, zmw).id
@@ -51,7 +51,7 @@ class PayoutTest : IntegrationTest() {
             JournalLine(payable(party), zmw, Side.CREDIT, owed),
         )))
         val beneficiary = beneficiaries.register(actor, party, "sandbox", zmw, "096600000$lastDigit")
-        beneficiaries.decide(fixtures.platformActor(Role.FINANCE_OPERATOR), beneficiary.id, approve = true, verificationRef = "KYC-${UUID.randomUUID()}")
+        beneficiaries.decide(fixtures.platformActor(Role.FINANCE_OPERATOR), beneficiary.id, approve = true, verificationRef = "KYC-${UUID.randomUUID()}", taxResidency = residency)
         return Payee(actor, party)
     }
 
@@ -82,7 +82,8 @@ class PayoutTest : IntegrationTest() {
             .andExpect { status { isOk() }; jsonPath("$.outcome") { value("APPLIED") } }
 
         assertEquals(PayoutStatus.SETTLED, payouts.view(id).status)
-        assertEquals(bankBefore - 60_000, ledger.balance(ledger.openOrGet("BANK:sandbox:ZMW", "BANK:sandbox:ZMW", AccountType.ASSET, zmw).id).amountMinor)
+        assertEquals(bankBefore - 51_000, ledger.balance(ledger.openOrGet("BANK:sandbox:ZMW", "BANK:sandbox:ZMW", AccountType.ASSET, zmw).id).amountMinor,
+            "the payee receives the payout less 15% withholding (resident)")
     }
 
     @Test
@@ -193,6 +194,65 @@ class PayoutTest : IntegrationTest() {
         assertTrue("0966000123" !in ciphertext)
         assertTrue(hash.startsWith("v1:"), hash)
         assertTrue(com.lishadunka.shared.Hashing.sha256Hex("dest:0966000123") !in hash)
+    }
+
+
+    private fun whtPayable() = ledger.balance(ledger.openOrGet("WHT_PAYABLE:ZMW", "WHT_PAYABLE:ZMW", AccountType.LIABILITY, zmw).id).amountMinor
+
+    @Test
+    fun `withholding is deducted at the payee's rate and owed to the tax authority (ADR 0003)`() {
+        val resident = payee()
+        val nonResident = payee(residency = TaxResidency.NON_RESIDENT)
+        val before = whtPayable()
+
+        val r = reviewedPayout(resident, 10_000)
+        val n = reviewedPayout(nonResident, 10_000)
+        val controller = fixtures.platformActor(Role.FINANCE_CONTROLLER)
+        val rv = payouts.approveAndSubmit(controller, r)
+        val nv = payouts.approveAndSubmit(controller, n)
+
+        assertEquals(listOf(1_500L, 8_500L), listOf(rv.withholdingMinor, rv.netMinor))
+        assertEquals(listOf(2_000L, 8_000L), listOf(nv.withholdingMinor, nv.netMinor))
+        assertEquals(before + 3_500, whtPayable())
+        assertEquals(90_000, owed(resident.partyId), "the full gross leaves the payee's balance")
+
+        sandbox.settle(WebhookSubject.PAYOUT, r, Instant.now())
+        agePayout(r)
+        reconciler.reconcilePayouts()
+        assertEquals(PayoutStatus.SETTLED, payouts.view(r).status, "the provider paid the net amount, which is what was sent")
+    }
+
+    @Test
+    fun `a failed payout restores the whole gross to the payee and takes the withholding back`() {
+        val p = payee(lastDigit = '5') // the sandbox refuses this destination at submission
+        val before = whtPayable()
+        val id = reviewedPayout(p, 10_000)
+        assertEquals(PayoutStatus.FAILED, payouts.approveAndSubmit(fixtures.platformActor(Role.FINANCE_CONTROLLER), id).status)
+        assertEquals(100_000, owed(p.partyId))
+        assertEquals(before, whtPayable())
+    }
+
+    @Test
+    fun `a beneficiary cannot be verified without recording the payee's tax residency`() {
+        val actor = actorOf(newUser())
+        val party = rights.createParty(actor, "Payee", linkToSelf = true)
+        val b = beneficiaries.register(actor, party, "sandbox", zmw, "0966000777")
+        val ex = assertFailsWith<DomainException> {
+            beneficiaries.decide(fixtures.platformActor(Role.FINANCE_OPERATOR), b.id, approve = true, verificationRef = "KYC-1", taxResidency = null)
+        }
+        assertEquals(ErrorCode.VALIDATION_FAILED, ex.code)
+    }
+
+
+    @Test
+    fun `a beneficiary verified before residency was recorded is withheld at the higher rate, never under-withheld`() {
+        val p = payee()
+        jdbc.sql("update payments.beneficiaries set tax_residency = null where party_id = :p").param("p", p.partyId).update()
+        val id = reviewedPayout(p, 10_000)
+
+        val view = payouts.approveAndSubmit(fixtures.platformActor(Role.FINANCE_CONTROLLER), id)
+
+        assertEquals(listOf(2_000L, 8_000L), listOf(view.withholdingMinor, view.netMinor), "the non-resident rate applies until finance records a residency")
     }
 
 }

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import "@/styles/forms.css";
 import "@/styles/studio.css";
 
 /** Artist portal shell. Its stylesheet is scoped to these routes, so listeners never download it. */

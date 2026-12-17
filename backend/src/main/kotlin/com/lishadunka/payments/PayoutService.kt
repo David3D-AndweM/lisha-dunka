@@ -4,6 +4,8 @@ import com.lishadunka.finance.AccountType
 import com.lishadunka.finance.JournalLine
 import com.lishadunka.finance.JournalRequest
 import com.lishadunka.finance.LedgerService
+import com.lishadunka.finance.TaxCode
+import com.lishadunka.finance.TaxService
 import com.lishadunka.finance.Side
 import com.lishadunka.identity.Actor
 import com.lishadunka.identity.AuditLog
@@ -21,11 +23,25 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Clock
 import java.util.UUID
 
 enum class PayoutStatus { REQUESTED, REVIEWED, SUBMITTING, SUBMITTED, UNKNOWN, SETTLED, FAILED, REJECTED }
 
-data class PayoutView(val id: UUID, val partyId: UUID, val currency: String, val amountMinor: Long, val status: PayoutStatus, val failureReason: String?)
+/**
+ * [amountMinor] is the gross taken from the payee's balance; [withholdingMinor] is the tax owed to the authority and
+ * [netMinor] what is actually sent (ADR 0003). Both are null until the payout is approved.
+ */
+data class PayoutView(
+    val id: UUID,
+    val partyId: UUID,
+    val currency: String,
+    val amountMinor: Long,
+    val status: PayoutStatus,
+    val failureReason: String?,
+    val withholdingMinor: Long? = null,
+    val netMinor: Long? = null,
+)
 
 /**
  * Payee payouts (TDS §10.4, BP-08, §21.3 separation of duties).
@@ -49,6 +65,8 @@ class PayoutService(
     private val audit: AuditLog,
     private val properties: PaymentsProperties,
     private val tx: TransactionTemplate,
+    private val tax: TaxService,
+    private val clock: Clock,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -115,7 +133,7 @@ class PayoutService(
         val submission = tx.execute { prepareSubmission(actor, payoutId) } ?: return view(payoutId)
         val outcome = try {
             providers.get(submission.beneficiary.provider).requestPayout(
-                PayoutRequest(payoutId, submission.amountMinor, submission.beneficiary.currency, submission.beneficiary.destination, "Lisha Dunka royalties"),
+                PayoutRequest(payoutId, submission.netMinor, submission.beneficiary.currency, submission.beneficiary.destination, "Lisha Dunka royalties"),
             )
         } catch (ex: ProviderOutcomeUnknownException) {
             log.warn("Payout {} outcome unknown; reconciler will query the provider", payoutId, ex)
@@ -131,7 +149,7 @@ class PayoutService(
         return view(payoutId)
     }
 
-    private data class Prepared(val beneficiary: PayableBeneficiary, val amountMinor: Long)
+    private data class Prepared(val beneficiary: PayableBeneficiary, val netMinor: Long)
 
     private fun prepareSubmission(actor: Actor, payoutId: UUID): Prepared? {
         authorization.require(actor, Permission.APPROVE_PAYOUTS, ResourceRef.PLATFORM)
@@ -149,19 +167,32 @@ class PayoutService(
             audit.succeeded(actor.accountId, "PAYOUT_REJECTED", "PAYOUT", payoutId.toString(), "payable $payable < ${payout.amountMinor}")
             return null
         }
+        // Withholding (ADR 0003): the whole gross leaves the payee's balance; the tax is owed onward, the net is sent.
+        val rate = if (beneficiary.taxResidency == TaxResidency.RESIDENT) TaxCode.WHT_RESIDENT else TaxCode.WHT_NON_RESIDENT
+        val withholding = TaxService.withholding(payout.amountMinor, tax.rateAt(rate, clock.instant()))
+        val net = payout.amountMinor - withholding
+        if (net <= 0) throw DomainException(ErrorCode.VALIDATION_FAILED, "Withholding would leave nothing to pay out")
         val transit = ledger.post(
             JournalRequest(
                 "PAYOUT:$payoutId", "payout-transit:$payoutId", "Payout to ${beneficiary.provider} for party ${payout.partyId}", actor.accountId.toString(),
-                listOf(
-                    JournalLine(payableAccount(payout.partyId, currency), currency, Side.DEBIT, payout.amountMinor),
-                    JournalLine(clearingAccount(beneficiary.provider, currency), currency, Side.CREDIT, payout.amountMinor),
-                ),
+                buildList {
+                    add(JournalLine(payableAccount(payout.partyId, currency), currency, Side.DEBIT, payout.amountMinor))
+                    add(JournalLine(clearingAccount(beneficiary.provider, currency), currency, Side.CREDIT, net))
+                    if (withholding > 0) {
+                        add(JournalLine(ledger.openOrGet("WHT_PAYABLE:$currency", "WHT_PAYABLE:$currency", AccountType.LIABILITY, currency).id, currency, Side.CREDIT, withholding))
+                    }
+                },
             ),
         )
-        jdbc.sql("update payments.payouts set status = 'SUBMITTING', approved_by = :by, transit_journal_id = :j, updated_at = now() where id = :id")
-            .param("by", actor.accountId).param("j", transit.id).param("id", payoutId).update()
-        audit.succeeded(actor.accountId, "PAYOUT_APPROVED", "PAYOUT", payoutId.toString())
-        return Prepared(beneficiary, payout.amountMinor)
+        jdbc.sql(
+            """
+            update payments.payouts set status = 'SUBMITTING', approved_by = :by, transit_journal_id = :j,
+                   withholding_minor = :wht, net_minor = :net, updated_at = now()
+             where id = :id
+            """,
+        ).param("by", actor.accountId).param("j", transit.id).param("wht", withholding).param("net", net).param("id", payoutId).update()
+        audit.succeeded(actor.accountId, "PAYOUT_APPROVED", "PAYOUT", payoutId.toString(), "gross ${payout.amountMinor}, withheld $withholding (${rate.name}), net $net")
+        return Prepared(beneficiary, net)
     }
 
     /** Single state transition for provider outcomes, shared by webhooks and the reconciler. Idempotent. */
@@ -174,8 +205,9 @@ class PayoutService(
 
         return when (status) {
             is ProviderStatus.Succeeded -> {
-                if (status.amountMinor != payout.amountMinor || status.currency.code != payout.currency) {
-                    log.error("Payout {} settled for {} {} but {} {} was sent", reference, status.amountMinor, status.currency, payout.amountMinor, payout.currency)
+                val sent = payout.netMinor ?: payout.amountMinor
+                if (status.amountMinor != sent || status.currency.code != payout.currency) {
+                    log.error("Payout {} settled for {} {} but {} {} was sent", reference, status.amountMinor, status.currency, sent, payout.currency)
                     transition(reference, PayoutStatus.UNKNOWN, "provider reported ${status.amountMinor} ${status.currency}; needs finance review", status.providerReference)
                     return PayoutStatus.UNKNOWN
                 }
@@ -184,8 +216,8 @@ class PayoutService(
                     JournalRequest(
                         "PAYOUT:$reference", "payout-settle:$reference", "Payout settled by ${payout.provider}", "provider:${payout.provider}",
                         listOf(
-                            JournalLine(clearingAccount(payout.provider, currency), currency, Side.DEBIT, payout.amountMinor),
-                            JournalLine(ledger.openOrGet("BANK:${payout.provider}:$currency", "BANK:${payout.provider}:$currency", AccountType.ASSET, currency).id, currency, Side.CREDIT, payout.amountMinor),
+                            JournalLine(clearingAccount(payout.provider, currency), currency, Side.DEBIT, sent),
+                            JournalLine(ledger.openOrGet("BANK:${payout.provider}:$currency", "BANK:${payout.provider}:$currency", AccountType.ASSET, currency).id, currency, Side.CREDIT, sent),
                         ),
                     ),
                 )
@@ -210,7 +242,8 @@ class PayoutService(
         audit.succeeded(null, "PAYOUT_FAILED", "PAYOUT", payout.id.toString(), reason)
     }
 
-    fun view(id: UUID): PayoutView = locked(id, lock = false).let { PayoutView(it.id, it.partyId, it.currency, it.amountMinor, it.status, it.failureReason) }
+    fun view(id: UUID): PayoutView = locked(id, lock = false)
+        .let { PayoutView(it.id, it.partyId, it.currency, it.amountMinor, it.status, it.failureReason, it.withholdingMinor, it.netMinor) }
 
     fun viewFor(actor: Actor, id: UUID): PayoutView {
         val payout = locked(id, lock = false)
@@ -222,6 +255,7 @@ class PayoutService(
     private data class Row(
         val id: UUID, val partyId: UUID, val beneficiaryId: UUID, val requestedBy: UUID, val reviewedBy: UUID?, val provider: String, val currency: String,
         val amountMinor: Long, val status: PayoutStatus, val failureReason: String?, val transitJournalId: UUID?,
+        val withholdingMinor: Long?, val netMinor: Long?,
     )
 
     private fun locked(id: UUID, lock: Boolean = true): Row =
@@ -232,6 +266,7 @@ class PayoutService(
         rs.getObject("id", UUID::class.java), rs.getObject("party_id", UUID::class.java), rs.getObject("beneficiary_id", UUID::class.java),
         rs.getObject("requested_by", UUID::class.java), rs.getObject("reviewed_by", UUID::class.java), rs.getString("provider"), rs.getString("currency").trim(),
         rs.getLong("amount_minor"), PayoutStatus.valueOf(rs.getString("status")), rs.getString("failure_reason"), rs.getObject("transit_journal_id", UUID::class.java),
+        rs.getObject("withholding_minor", Long::class.javaObjectType), rs.getObject("net_minor", Long::class.javaObjectType),
     )
 
     private fun transition(id: UUID, status: PayoutStatus, reason: String?, providerReference: String?, from: PayoutStatus? = null) {

@@ -4,6 +4,7 @@
 import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { handleStudio } from "./mock-studio.mjs";
+import { handleFinance, setFinanceAccess } from "./mock-finance.mjs";
 import { EDGE_SECRET } from "./edge.mjs";
 
 const PORT = Number(process.env.MOCK_PORT ?? 4010);
@@ -84,10 +85,17 @@ const server = createServer(async (req, res) => {
   const fromEdge = req.headers["x-lisha-edge-secret"] === EDGE_SECRET;
   const territory = fromEdge ? req.headers["x-lisha-viewer-country"] : undefined;
   const clientAddress = fromEdge ? req.headers["x-lisha-client-address"] ?? null : null;
-  state.requests.push({ method: req.method, path, territory: territory ?? null, clientAddress, authorized: auth.startsWith("Bearer mock-access-"), subject: subjectOf(auth) });
+  state.requests.push({
+    method: req.method, path, query: url.search, territory: territory ?? null, clientAddress,
+    authorized: auth.startsWith("Bearer mock-access-"), subject: subjectOf(auth),
+  });
 
   // --- test introspection ---
   if (path === "/__requests") return send(res, 200, state.requests);
+  // Whether the signed-in person holds MANAGE_REFUNDS; also resets the refund queue.
+  if (path === "/__finance-access") {
+    return setFinanceAccess(url.searchParams.get("subject"), url.searchParams.get("granted") !== "false"), send(res, 200, "");
+  }
 
   // --- OIDC provider ---
   if (path === "/realms/test/.well-known/openid-configuration") {
@@ -140,6 +148,9 @@ const server = createServer(async (req, res) => {
 
   // --- Studio (artist portal) and presigned storage ---
   if (await handleStudio({ req, res, url, sub: subjectOf(auth), origin: ORIGIN, send, apiError, readBody, readBytes })) return;
+
+  // --- Finance console ---
+  if (await handleFinance({ req, res, url, sub: subjectOf(auth), send, apiError, readBody })) return;
 
   // --- Lisha API ---
   if (path === "/api/v1/charts/ZM/top") return send(res, 200, chart);

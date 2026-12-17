@@ -107,19 +107,36 @@ lisha:
     webhook-tolerance: PT5M
     recheck-after: PT2M
     reconcile-interval-ms: 60000
-    # Minimum payout per currency in minor units (BP-08). Empty = payouts disabled until finance approves values.
-    payout-minimums: {}
+    # Minimum payout per currency in minor units (BP-08, ADR 0003): ZMW only at launch, minimum K50.
+    # A currency without an entry cannot be paid out.
+    payout-minimums:
+      ZMW: 5000
     sandbox:
       enabled: ${LISHA_PAYMENTS_SANDBOX_ENABLED:false}
       webhook-secret: ${LISHA_PAYMENTS_SANDBOX_WEBHOOK_SECRET:}
+    # MTN MoMo direct integration (D-05). Must pass certification on MTN's sandbox before enabling for real money.
+    mtn:
+      enabled: ${LISHA_MTN_ENABLED:false}
+      base-url: ${LISHA_MTN_BASE_URL:}
+      target-environment: ${LISHA_MTN_TARGET_ENVIRONMENT:}
+      callback-url: ${LISHA_MTN_CALLBACK_URL:}
+      collection:
+        subscription-key: ${LISHA_MTN_COLLECTION_SUBSCRIPTION_KEY:}
+        api-user: ${LISHA_MTN_COLLECTION_API_USER:}
+        api-key: ${LISHA_MTN_COLLECTION_API_KEY:}
+      disbursement:
+        subscription-key: ${LISHA_MTN_DISBURSEMENT_SUBSCRIPTION_KEY:}
+        api-user: ${LISHA_MTN_DISBURSEMENT_API_USER:}
+        api-key: ${LISHA_MTN_DISBURSEMENT_API_KEY:}
   discovery:
     # Territories with a daily Top chart; generation needs an approved methodology (BP-11).
     chart-territories: ${LISHA_CHART_TERRITORIES:ZM}
   ticketing:
     reservation-ttl: PT10M
-    # Once the buyer starts paying, the hold is kept this long (mobile-money approvals can take minutes). Payment
-    # confirmed later still issues nothing and goes to review (BP-10).
-    payment-window: PT15M
+    # Once the buyer starts paying, the hold is kept this long: long enough for a slow mobile-money approval
+    # (ADR 0003). A payment confirmed after it lapses is still valid and takes the seats back if any remain;
+    # if they are gone, the whole amount is proposed for refund.
+    payment-window: PT30M
     expiry-sweep-interval-ms: 30000
   # The edge (CDN/WAF) and the web BFF assert the viewer's ISO country in territory-header, proven by secret-header
   # carrying this shared secret; without it the territory is ignored (TDS §7.1: client-reported territory is untrusted).
@@ -143,7 +160,7 @@ lisha:
       - { name: account-writes, scope: ACCOUNT, paths: ["/api/**"], methods: [POST, PUT, PATCH, DELETE], capacity: 120, period: 1m }
       - { name: network, scope: NETWORK, paths: ["/api/**"], exclude: ["/api/v1/webhooks/**"], capacity: 1200, period: 1m }
       - { name: client, scope: CLIENT, paths: ["/api/**"], capacity: 60000, period: 1m }
-      - { name: webhooks, scope: NETWORK, paths: ["/api/v1/webhooks/*"], methods: [POST], capacity: 600, period: 1m }
+      - { name: webhooks, scope: NETWORK, paths: ["/api/v1/webhooks/*"], methods: [POST, PUT], capacity: 600, period: 1m }
       # Sensitive operations, per account.
       - { name: playback-start, scope: ACCOUNT, paths: ["/api/v1/playback-sessions"], methods: [POST], capacity: 120, period: 1m }
       - { name: checkout, scope: ACCOUNT, paths: ["/api/v1/checkouts"], methods: [POST], capacity: 10, period: 10m }

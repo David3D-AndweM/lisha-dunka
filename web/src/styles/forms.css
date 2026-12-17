@@ -1,0 +1,18 @@
+/*
+ * Styles for the shared form components (FormMessage, useFormAction forms). They live apart from studio.css because
+ * the finance console uses the same components; listeners load neither stylesheet.
+ */
+.button:disabled, .link-button:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+.form-message { grid-column: 1 / -1; flex-basis: 100%; font-size: var(--text-sm); }
+.form-message p { margin: 0; }
+.form-message ul { margin: var(--space-1) 0 0; padding-left: var(--space-6); }
+.form-message--error { color: var(--color-danger); border-left: 3px solid var(--color-danger); padding-left: var(--space-3); }
+.form-message--ok { color: var(--color-malachite); }
+p.form-message { margin: 0; }
+/* Empty live regions leave the layout but stay in the accessibility tree (display:none would remove them, and a
+   region that appears together with its text is often not announced). */
+.form-message:empty {
+  position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+.section-title { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; margin: 0 0 var(--space-4); letter-spacing: -0.01em; }
