@@ -1,0 +1,33 @@
+name: lisha_dunka
+description: "Lisha Dunka listener app for Android and iOS."
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.9.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # State management and navigation (see docs/adr once a mobile ADR lands).
+  flutter_riverpod: ^2.6.1
+  go_router: ^14.6.2
+  # HTTP with explicit timeouts; the API is reached directly, never through the web BFF.
+  dio: ^5.7.0
+  # Tokens live in the Keychain / EncryptedSharedPreferences, never in plain preferences.
+  flutter_secure_storage: ^9.2.2
+  # @immutable on our own value types.
+  meta: ^1.16.0
+  # SHA-256 for the PKCE code challenge.
+  crypto: ^3.0.6
+  # Opens the identity provider in the system browser. Never an in-app WebView: the password would be typed into a
+  # surface this app controls, and the session could not be shared or inspected by the person signing in.
+  flutter_web_auth_2: ^4.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
